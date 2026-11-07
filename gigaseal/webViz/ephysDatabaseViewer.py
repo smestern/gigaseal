@@ -308,7 +308,7 @@ def main(database_file=None, config=None, static=False):
     if config.table_split is not None:
         table_drop = soup.find('div', {'id': 'dataset-drop-menu'})
         table_drop_parent = soup.find('div', {'id': 'dataset-select'})
-        table_drop_parent['class'] = "row"
+        del table_drop_parent['class'] #drop visually-hidden
         for label in subtables.keys():
             temp_div = soup.new_tag('div', attrs={'class': 'form-check'})
             #set the class to form-check
