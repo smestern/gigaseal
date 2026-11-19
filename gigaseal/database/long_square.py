@@ -120,7 +120,8 @@ def select_long_square_run(data_set, rank=None, sweep_ids=None, time_tol=0.005):
 
 
 def long_square_features(sweeps, start, end, amp_interval=20, max_above_rheo=None,
-                         min_peak=-25, subthresh_min_amp=-200.0, max_filter_hz=10000):
+                         min_peak=-25, subthresh_min_amp=-200.0, max_filter_hz=10000, thresh_frac=0.05,
+                         detect_lead=0.0):
     """ipfx LongSquareAnalysis on an aligned SweepSet with a common step window (start, end), in s.
 
     Returns (features, sweep_indexes): features is a flat dict of passive properties, rheobase,
@@ -133,7 +134,13 @@ def long_square_features(sweeps, start, end, amp_interval=20, max_above_rheo=Non
         start=start,
         end=end,
         min_peak=min_peak,
+        thresh_frac=thresh_frac,
     )
+    #open only the spike detector's window detect_lead (s) before the step, so a dv/dt crossing that
+    #lands just before the recorded step (voltage leading the stored stimulus) still counts. The train
+    #extractor keeps the true start: ipfx reads stim_amp from the current right after its start,
+    #and latency is measured from it.
+    lsq_spx.start = start - detect_lead
 
     #ipfx defaults to a filter @10kHz, this breaks for signals sampled at or below 20kHz, so cap it below Nyquist.
     #Do NOT put the cutoff right at Nyquist (we used to use 0.99999*Nyquist): the 4-pole bessel then has a pole
