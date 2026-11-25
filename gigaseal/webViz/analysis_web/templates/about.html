@@ -36,8 +36,8 @@
     </ul>
 
     <h2 id="self-host">self-host with Docker</h2>
-    <pre><code>git clone https://github.com/smestern/pyAPisolation
-cd pyAPisolation
+    <pre><code>git clone https://github.com/smestern/gigaseal
+cd gigaseal
 docker build -t gigaseal-web .
 docker run -p 8000:8000 \
   -e GIGASEAL_WEB_PROFILE=lab \
@@ -46,6 +46,27 @@ docker run -p 8000:8000 \
   -e GIGASEAL_SERVER_PATH_ROOT=/data \
   gigaseal-web
 </code></pre>
+
+    <h2>pulling features</h2>
+    <ul>
+      <li><strong>Presets</strong> (“what to extract”) run one or more analyses.
+        Each analysis's parameters are listed under <em>parameters</em>;
+        edited fields are highlighted and <em>reset</em> restores the defaults.
+        Multi-analysis presets add a
+        <em>Cell Summary</em> sheet: one row per file, columns prefixed by
+        analysis (e.g. <code>spike.threshold_v</code>).</li>
+      <li><strong>Custom</strong> runs a single module with your own parameters.</li>
+      <li><strong>features…</strong> picks which columns to show and export;
+        the choice is remembered in your browser per analysis and sheet.</li>
+      <li><strong>Exports</strong>: Excel (every sheet in one workbook), a zip
+        of CSVs, or the current sheet as CSV. List-valued cells (per-spike
+        values) are written as <code>;</code>-separated text.</li>
+      <li>Scripted access: <code>POST /api/jobs</code> with
+        <code>{"preset": "full_profile", "params": {"spike": {"dv_cutoff": 10}}}</code> or
+        <code>{"module": "spike", "params": {…}}</code>, poll
+        <code>GET /api/jobs/&lt;id&gt;</code>, then
+        <code>GET /api/jobs/&lt;id&gt;/export.xlsx</code>.</li>
+    </ul>
 
     <h2>architecture</h2>
     <p>
@@ -56,7 +77,7 @@ docker run -p 8000:8000 \
       frontend served by Flask.
     </p>
 
-    <p><a href="https://github.com/smestern/pyAPisolation">source on GitHub →</a></p>
+    <p><a href="https://github.com/smestern/gigaseal">source on GitHub →</a></p>
   </article>
 </body>
 </html>

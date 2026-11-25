@@ -2,41 +2,52 @@
 // Plain ES module; no build step.
 
 const $ = (sel) => document.querySelector(sel);
-const api = (path, opts = {}) =>
-  fetch(path, { credentials: "same-origin", ...opts }).then(async (r) => {
-    const text = await r.text();
-    let body = {};
-    if (text) {
-      try {
-        body = JSON.parse(text);
-      } catch (err) {
-        // Server returned non-JSON (or non-spec JSON like NaN/Infinity).
-        // Surface it instead of pretending the request succeeded.
-        if (r.ok) throw new Error(`invalid JSON from ${path}: ${err.message}`);
-      }
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+}[c]));
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { credentials: "same-origin", ...opts });
+  const text = await r.text();
+  let body = {};
+  if (text) {
+    try {
+      body = JSON.parse(text);
+    } catch (err) {
+      // Server returned non-JSON (HTML error page, proxy timeout, …).
+      if (r.ok) throw new Error(`invalid JSON from ${path}: ${err.message}`);
+      throw new Error(`${r.status} ${r.statusText}`);
     }
-    if (!r.ok) throw new Error(body.error || r.statusText);
-    return body;
-  });
+  }
+  if (!r.ok) throw new Error(body.error || `${r.status} ${r.statusText}`);
+  return body;
+}
+
+const CUSTOM = "__custom__";
 
 const state = {
+  config: {},
   files: [],
   modules: {},
+  presets: [],
+  mode: null,          // preset id or CUSTOM
+  module: null,        // selected module (custom mode)
   currentFile: null,
   currentTrace: null,
   selectedSweeps: new Set(),
-  module: null,
   job: null,
   jobPoll: null,
+  sheet: null,         // active sheet name
+  sheetData: null,     // {columns, rows, row_count, truncated}
   table: null,
+  spikes: null,        // {file, bySweep: {idx: {t:[], v:[]}}}
 };
 
 // ---------------------------------------------------------------- init
 async function init() {
-  const cfg = await api("/api/config");
-  state.config = cfg;
+  state.config = await api("/api/config");
   await refreshFiles();
-  await loadModules();
+  await loadAnalyses();
 }
 
 // ---------------------------------------------------------------- files
@@ -52,7 +63,7 @@ function renderFileList(body) {
   for (const f of body.files) {
     const li = document.createElement("li");
     li.dataset.name = f.name;
-    li.innerHTML = `<span>${f.name}</span>
+    li.innerHTML = `<span class="fname" title="${esc(f.name)}">${esc(f.name)}</span>
       <span>
         <span class="size">${f.size_mb} MB</span>
         <button class="del" title="remove">×</button>
@@ -69,12 +80,17 @@ function renderFileList(body) {
         if (state.currentFile === f.name) {
           state.currentFile = null;
           state.currentTrace = null;
+          $("#sweep-picker").innerHTML = "";
           renderPlot();
         }
         await refreshFiles();
       } catch (e) { alert(e.message); }
     });
     list.appendChild(li);
+  }
+  if (!body.files.length) {
+    list.innerHTML = `<li class="empty muted">No files yet — upload ABF / NWB${
+      state.config.has_demo ? " or load the demo data" : ""}.</li>`;
   }
   renderQuota(body.quota);
   updateRunButtons();
@@ -99,10 +115,11 @@ $("#file-input")?.addEventListener("change", async (ev) => {
   for (const f of files) form.append("files", f, f.name);
   try {
     await api("/api/files", { method: "POST", body: form });
-    ev.target.value = "";
     await refreshFiles();
+    if (!state.currentFile && state.files.length) selectFile(state.files[0].name);
   } catch (e) {
     alert(e.message);
+  } finally {
     ev.target.value = "";
   }
 });
@@ -111,6 +128,7 @@ $("#demo-btn")?.addEventListener("click", async () => {
   try {
     await api("/api/files/demo", { method: "POST" });
     await refreshFiles();
+    if (!state.currentFile && state.files.length) selectFile(state.files[0].name);
   } catch (e) { alert(e.message); }
 });
 
@@ -118,18 +136,26 @@ $("#demo-btn")?.addEventListener("click", async () => {
 async function selectFile(name) {
   state.currentFile = name;
   state.currentTrace = null;
+  state.spikes = null;
   document.querySelectorAll("#file-list li").forEach((li) =>
     li.classList.toggle("active", li.dataset.name === name));
+  $("#plot").innerHTML = `<p class="muted plot-msg">loading ${esc(name)}…</p>`;
   try {
     const payload = await api(`/api/trace/${encodeURIComponent(name)}`);
+    if (state.currentFile !== name) return;  // user clicked another file meanwhile
     state.currentTrace = payload;
     state.selectedSweeps = new Set(
       payload.sweeps.slice(0, Math.min(10, payload.sweep_count)).map((s) => s.index)
     );
+    $("#plot").innerHTML = "";
     renderSweepPicker();
     renderPlot();
+    loadSpikeOverlay();
   } catch (e) {
-    $("#plot").innerHTML = `<p class="muted">${e.message}</p>`;
+    if (state.currentFile !== name) return;
+    if (typeof Plotly !== "undefined") Plotly.purge($("#plot"));
+    $("#plot").innerHTML = `<p class="error plot-msg">Could not plot ${esc(name)}: ${esc(e.message)}</p>`;
+    $("#sweep-picker").innerHTML = "";
   }
   updateRunButtons();
 }
@@ -138,6 +164,18 @@ function renderSweepPicker() {
   const el = $("#sweep-picker");
   el.innerHTML = "";
   if (!state.currentTrace) return;
+  const all = document.createElement("button");
+  all.type = "button";
+  all.className = "mini";
+  all.textContent = "all / none";
+  all.addEventListener("click", () => {
+    const sweeps = state.currentTrace.sweeps.map((s) => s.index);
+    state.selectedSweeps = state.selectedSweeps.size === sweeps.length
+      ? new Set() : new Set(sweeps);
+    renderSweepPicker();
+    renderPlot();
+  });
+  el.appendChild(all);
   for (const sw of state.currentTrace.sweeps) {
     const lab = document.createElement("label");
     const cb = document.createElement("input");
@@ -165,13 +203,14 @@ function renderPlot() {
     return;
   }
   const showCmd = $("#show-command").checked;
+  const showSpikes = $("#show-spikes").checked;
   const traces = [];
-  const t = state.currentTrace.time;
   for (const sw of state.currentTrace.sweeps) {
     if (!state.selectedSweeps.has(sw.index)) continue;
+    const t = sw.time || state.currentTrace.time;
     traces.push({
       x: t, y: sw.voltage, mode: "lines", name: `sweep ${sw.index}`,
-      line: { width: 1 },
+      line: { width: 1 }, connectgaps: false,
     });
     if (showCmd) {
       traces.push({
@@ -179,136 +218,249 @@ function renderPlot() {
         yaxis: "y2", line: { width: 1, dash: "dot" },
       });
     }
-  }
-  // best-effort spike overlay from current job
-  if ($("#show-spikes").checked && state.job?.status === "done") {
-    appendSpikeMarkers(traces);
+    const sp = showSpikes && state.spikes?.file === state.currentFile
+      ? state.spikes.bySweep[sw.index] : null;
+    if (sp && sp.t.length) {
+      traces.push({
+        x: sp.t, y: sp.v, mode: "markers", name: `spikes ${sw.index}`,
+        marker: { color: "#34d399", size: 6, symbol: "triangle-down" },
+      });
+    }
   }
   const layout = {
-    margin: { l: 40, r: 40, t: 10, b: 30 },
+    margin: { l: 50, r: showCmd ? 50 : 20, t: 10, b: 40 },
     paper_bgcolor: "#181b22", plot_bgcolor: "#181b22",
     font: { color: "#e5e7eb", size: 11 },
-    xaxis: { title: "time (s)", gridcolor: "#2a2f3a" },
-    yaxis: { title: "mV", gridcolor: "#2a2f3a" },
+    xaxis: { title: { text: "time (s)" }, gridcolor: "#2a2f3a" },
+    yaxis: { title: { text: "mV" }, gridcolor: "#2a2f3a" },
     showlegend: false,
   };
   if (showCmd) {
-    layout.yaxis2 = { overlaying: "y", side: "right", showgrid: false, title: "cmd" };
+    layout.yaxis2 = { overlaying: "y", side: "right", showgrid: false, title: { text: "cmd" } };
   }
   Plotly.react(div, traces, layout, { responsive: true, displaylogo: false });
 }
 
-function appendSpikeMarkers(traces) {
-  if (!state.job?.preview) return;
-  // Heuristic: look for columns named threshold_time / peak_t / spike_t.
-  const candidates = ["threshold_t", "threshold_time", "peak_t", "peak_time", "spike_time"];
-  const matchesCurrent = (r) => {
-    const file = typeof r.file === "string" ? r.file : "";
-    const filename = typeof r.filename === "string" ? r.filename : "";
-    return (
-      file === state.currentFile ||
-      file.endsWith(state.currentFile) ||
-      filename === state.currentFile ||
-      filename.endsWith(state.currentFile)
-    );
-  };
-  const rows = state.job.preview.filter(matchesCurrent);
-  if (!rows.length) return;
-  const col = candidates.find((c) => c in rows[0]);
-  if (!col) return;
-  const xs = [];
-  for (const r of rows) {
-    const v = r[col];
-    if (v != null && !isNaN(v)) xs.push(Number(v));
+const asList = (v) => (Array.isArray(v) ? v : v == null ? [] : [v]);
+
+// Spike markers come from the finished job: any sheet with per-sweep
+// peak_t / peak_v columns (the "spike" module's Raw sheet).
+async function loadSpikeOverlay() {
+  const job = state.job;
+  const file = state.currentFile;
+  if (!job || job.status !== "done" || !file) return;
+  const sheet = (job.sheets || []).find((s) =>
+    s.columns.includes("peak_t") && s.columns.includes("peak_v") &&
+    s.columns.includes("sweep_number"));
+  if (!sheet) return;
+  try {
+    const data = await api(
+      `/api/jobs/${job.job_id}/sheets/${encodeURIComponent(sheet.name)}` +
+      `?filename=${encodeURIComponent(file)}`);
+    const bySweep = {};
+    for (const r of data.rows) {
+      const t = asList(r.peak_t), v = asList(r.peak_v);
+      const pts = { t: [], v: [] };
+      for (let i = 0; i < Math.min(t.length, v.length); i++) {
+        if (t[i] != null && v[i] != null) { pts.t.push(t[i]); pts.v.push(v[i]); }
+      }
+      bySweep[r.sweep_number] = pts;
+    }
+    if (state.currentFile !== file) return;
+    state.spikes = { file, bySweep };
+    renderPlot();
+  } catch (e) {
+    console.warn("spike overlay unavailable:", e.message);
   }
-  if (!xs.length) return;
-  traces.push({
-    x: xs, y: xs.map(() => 0), mode: "markers",
-    marker: { color: "#34d399", size: 6, symbol: "triangle-up" },
-    name: "spikes",
-  });
 }
 
 $("#show-command")?.addEventListener("change", renderPlot);
 $("#show-spikes")?.addEventListener("change", renderPlot);
 
-// ---------------------------------------------------------------- modules
-async function loadModules() {
-  state.modules = await api("/api/modules");
-  const sel = $("#module-select");
-  sel.innerHTML = "";
+// ---------------------------------------------------------------- analyses
+async function loadAnalyses() {
+  [state.modules, state.presets] = await Promise.all([
+    api("/api/modules"), api("/api/presets"),
+  ]);
+
+  const psel = $("#preset-select");
+  psel.innerHTML = "";
+  for (const p of state.presets) {
+    const opt = document.createElement("option");
+    opt.value = p.id;
+    opt.textContent = p.label;
+    psel.appendChild(opt);
+  }
+  const custom = document.createElement("option");
+  custom.value = CUSTOM;
+  custom.textContent = "Custom: single module + parameters…";
+  psel.appendChild(custom);
+  psel.addEventListener("change", () => selectMode(psel.value));
+
+  const msel = $("#module-select");
+  msel.innerHTML = "";
   for (const name of Object.keys(state.modules).sort()) {
     const opt = document.createElement("option");
     opt.value = name;
     opt.textContent = state.modules[name].display_name || name;
-    sel.appendChild(opt);
+    msel.appendChild(opt);
   }
-  sel.addEventListener("change", () => selectModule(sel.value));
-  if (sel.options.length) selectModule(sel.value);
+  msel.addEventListener("change", () => selectModule(msel.value));
+  if (msel.options.length) selectModule(msel.value);
+
+  selectMode(psel.value);
+}
+
+function selectMode(id) {
+  state.mode = id;
+  const preset = state.presets.find((p) => p.id === id);
+  $("#custom-block").hidden = id !== CUSTOM;
+  if (preset) {
+    const mods = preset.modules
+      .map((m) => state.modules[m]?.display_name || m).join(" + ");
+    $("#preset-doc").innerHTML =
+      `${esc(preset.description)}<br><span class="dim">runs: ${esc(mods)}</span>`;
+  } else {
+    $("#preset-doc").textContent =
+      "Run one analysis module with your own parameters.";
+  }
+  renderParamForm();
+  updateRunButtons();
 }
 
 function selectModule(name) {
   state.module = state.modules[name];
   $("#module-doc").textContent = state.module?.doc || "";
-  const form = $("#param-form");
-  form.innerHTML = "";
-  for (const p of state.module.parameters) {
-    const label = document.createElement("label");
-    label.textContent = p.name.replace(/_/g, " ");
-    const input = document.createElement("input");
-    input.name = p.name;
-    input.dataset.type = p.type;
-    if (p.type === "bool") {
-      input.type = "checkbox";
-      input.checked = Boolean(p.value);
-    } else if (p.type === "int" || p.type === "float") {
-      input.type = "number";
-      input.step = p.type === "float" ? "any" : "1";
-      if (p.value != null) input.value = p.value;
-    } else {
-      input.type = "text";
-      if (p.value != null) input.value = p.value;
-    }
-    label.appendChild(input);
-    form.appendChild(label);
-  }
+  if (state.mode === CUSTOM) renderParamForm();
   updateRunButtons();
 }
 
-function collectParams() {
-  const params = {};
-  for (const input of $("#param-form").querySelectorAll("input")) {
-    const t = input.dataset.type;
-    if (t === "bool") params[input.name] = input.checked;
-    else if (t === "int") params[input.name] = input.value === "" ? null : parseInt(input.value, 10);
-    else if (t === "float") params[input.name] = input.value === "" ? null : parseFloat(input.value);
-    else params[input.name] = input.value;
-    if (params[input.name] == null || Number.isNaN(params[input.name])) delete params[input.name];
-  }
-  return params;
+// Modules whose parameters apply to the current mode.
+function activeModules() {
+  if (state.mode === CUSTOM) return state.module ? [state.module.name] : [];
+  const preset = state.presets.find((p) => p.id === state.mode);
+  return (preset?.modules || []).filter((m) => state.modules[m]);
 }
 
+// Edited values survive switching presets / modules: {module: {param: value}}.
+state.paramValues = {};
+
+function paramValue(mod, p) {
+  const v = state.paramValues[mod]?.[p.name];
+  return v === undefined ? p.value : v;
+}
+
+function renderParamForm() {
+  const form = $("#param-form");
+  form.innerHTML = "";
+  const mods = activeModules();
+  const grouped = mods.length > 1;
+  for (const mod of mods) {
+    const params = state.modules[mod].parameters || [];
+    let container = form;
+    if (grouped) {
+      const det = document.createElement("details");
+      det.className = "param-group";
+      det.open = mods.length <= 2;
+      const sum = document.createElement("summary");
+      sum.textContent = state.modules[mod].display_name || mod;
+      const changed = params.filter((p) => paramValue(mod, p) !== p.value).length;
+      if (changed) {
+        const badge = document.createElement("span");
+        badge.className = "dim";
+        badge.textContent = ` · ${changed} changed`;
+        sum.appendChild(badge);
+      }
+      det.appendChild(sum);
+      form.appendChild(det);
+      container = det;
+    }
+    if (!params.length) {
+      const none = document.createElement("p");
+      none.className = "muted";
+      none.textContent = "no parameters";
+      container.appendChild(none);
+    }
+    for (const p of params) {
+      const label = document.createElement("label");
+      label.textContent = p.name.replace(/_/g, " ");
+      const input = document.createElement("input");
+      input.name = p.name;
+      input.dataset.module = mod;
+      input.dataset.type = p.type;
+      const v = paramValue(mod, p);
+      if (p.type === "bool") {
+        input.type = "checkbox";
+        input.checked = Boolean(v);
+      } else if (p.type === "int" || p.type === "float") {
+        input.type = "number";
+        input.step = p.type === "float" ? "any" : "1";
+        if (v != null) input.value = v;
+      } else {
+        input.type = "text";
+        if (v != null) input.value = v;
+      }
+      input.classList.toggle("changed", v !== p.value);
+      input.addEventListener("change", () => {
+        const nv = readInput(input);
+        (state.paramValues[mod] ??= {})[p.name] = nv == null ? p.value : nv;
+        input.classList.toggle("changed", state.paramValues[mod][p.name] !== p.value);
+      });
+      label.appendChild(input);
+      container.appendChild(label);
+    }
+  }
+}
+
+function readInput(input) {
+  const t = input.dataset.type;
+  let v;
+  if (t === "bool") v = input.checked;
+  else if (t === "int") v = input.value === "" ? null : parseInt(input.value, 10);
+  else if (t === "float") v = input.value === "" ? null : parseFloat(input.value);
+  else v = input.value;
+  return v == null || Number.isNaN(v) ? null : v;
+}
+
+// {module: {param: value}} for the modules of the current mode.
+function collectParams() {
+  const out = {};
+  for (const input of $("#param-form").querySelectorAll("input")) {
+    const v = readInput(input);
+    if (v == null) continue;
+    (out[input.dataset.module] ??= {})[input.name] = v;
+  }
+  return out;
+}
+
+$("#reset-params")?.addEventListener("click", () => {
+  for (const mod of activeModules()) delete state.paramValues[mod];
+  renderParamForm();
+});
+
 // ---------------------------------------------------------------- jobs
+function analysisReady() {
+  return state.mode === CUSTOM ? Boolean(state.module) : Boolean(state.mode);
+}
+
 function updateRunButtons() {
-  const hasFiles = state.files.length > 0;
-  $("#run-batch-btn").disabled = !hasFiles || !state.module;
-  $("#run-current-btn").disabled = !state.currentFile || !state.module;
+  const busy = Boolean(state.jobPoll);
+  $("#run-batch-btn").disabled = busy || !state.files.length || !analysisReady();
+  $("#run-current-btn").disabled = busy || !state.currentFile || !analysisReady();
 }
 
 $("#run-current-btn")?.addEventListener("click", () => {
-  if (!state.currentFile) return;
-  submitJob([state.currentFile]);
+  if (state.currentFile) submitJob([state.currentFile]);
 });
 $("#run-batch-btn")?.addEventListener("click", () => {
   submitJob(state.files.map((f) => f.name));
 });
 
 async function submitJob(files) {
-  const payload = {
-    module: state.module.name,
-    params: collectParams(),
-    files,
-  };
+  const params = collectParams();
+  const payload = state.mode === CUSTOM
+    ? { module: state.module.name, params: params[state.module.name] || {}, files }
+    : { preset: state.mode, params, files };
   setJobStatus("queued…", "");
   try {
     const job = await api("/api/jobs", {
@@ -325,90 +477,318 @@ async function submitJob(files) {
 
 function pollJob(jobId) {
   if (state.jobPoll) clearInterval(state.jobPoll);
-  state.jobPoll = setInterval(async () => {
+  const tick = async () => {
     try {
       const job = await api(`/api/jobs/${jobId}`);
       state.job = job;
       const pct = Math.round((job.progress || 0) * 100);
+      const step = job.current_module ? ` · ${job.current_module}` : "";
       setJobStatus(
-        `${job.status} — ${job.completed}/${job.total} (${pct}%)`,
+        `${job.status}${step} — ${job.completed}/${job.total} (${pct}%)`,
         job.status === "error" ? "error" : (job.status === "done" ? "ok" : ""),
         job.progress
       );
       if (job.status === "done" || job.status === "error") {
-        clearInterval(state.jobPoll);
-        state.jobPoll = null;
+        stopPolling();
         if (job.status === "done") {
           renderResults(job);
-          renderPlot();  // re-render to pick up spike overlay
+          state.spikes = null;
+          loadSpikeOverlay();
         } else if (job.error) {
           setJobStatus(job.error.split("\n")[0], "error");
         }
+        renderWarnings(job);
       }
     } catch (e) {
-      clearInterval(state.jobPoll);
-      state.jobPoll = null;
+      stopPolling();
       setJobStatus(e.message, "error");
     }
-  }, 500);
+  };
+  state.jobPoll = setInterval(tick, 700);
+  updateRunButtons();
+}
+
+function stopPolling() {
+  clearInterval(state.jobPoll);
+  state.jobPoll = null;
+  updateRunButtons();
 }
 
 function setJobStatus(text, cls, progress) {
   const el = $("#job-status");
   el.className = "job-status " + (cls || "");
-  el.innerHTML = `<div>${text}</div>` +
+  el.innerHTML = `<div>${esc(text)}</div>` +
     (progress != null
-      ? `<div class="progress"><div style="width:${Math.round(progress*100)}%"></div></div>`
+      ? `<div class="progress"><div style="width:${Math.round(progress * 100)}%"></div></div>`
       : "");
+}
+
+function renderWarnings(job) {
+  const box = $("#job-warnings");
+  const warnings = job.warnings || [];
+  box.hidden = !warnings.length;
+  if (!warnings.length) return;
+  box.querySelector("summary").textContent =
+    `${warnings.length} warning${warnings.length > 1 ? "s" : ""} during analysis`;
+  box.querySelector("ul").innerHTML =
+    warnings.map((w) => `<li>${esc(w)}</li>`).join("");
 }
 
 // ---------------------------------------------------------------- results
 function renderResults(job) {
-  $("#row-count").textContent = `${job.row_count} rows`;
-  $("#export-csv").disabled = false;
-  $("#export-xlsx").disabled = false;
-  $("#export-csv").onclick = () =>
-    window.location.href = `/api/jobs/${job.job_id}/export.csv`;
-  $("#export-xlsx").onclick = () =>
-    window.location.href = `/api/jobs/${job.job_id}/export.xlsx`;
+  const tabs = $("#sheet-tabs");
+  tabs.innerHTML = "";
+  for (const s of job.sheets || []) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "tab";
+    b.role = "tab";
+    b.dataset.sheet = s.name;
+    b.innerHTML = `${esc(s.name)} <span class="count">${s.row_count}</span>`;
+    b.addEventListener("click", () => showSheet(s.name));
+    tabs.appendChild(b);
+  }
+  for (const id of ["#export-xlsx", "#export-zip", "#export-csv", "#features-btn"]) {
+    $(id).disabled = !(job.sheets || []).length;
+  }
+  if ((job.sheets || []).length) showSheet(job.sheets[0].name);
+}
 
-  // Some analysis modules return nested dict-of-dict cells (e.g. spike
-  // module emits ``spike_df.to_dict()`` → {col: {row_idx: val}}). Render
-  // those as compact JSON so the table is readable instead of showing
-  // "[object Object]".
-  const cellFormatter = (cell) => {
-    const v = cell.getValue();
-    if (v == null) return "";
-    if (typeof v === "object") {
-      // Unwrap single-key dicts (very common — pandas {0: value}).
-      const keys = Object.keys(v);
-      if (!Array.isArray(v) && keys.length === 1) {
-        const inner = v[keys[0]];
-        return inner == null ? "" : String(inner);
-      }
-      try { return JSON.stringify(v); } catch { return String(v); }
-    }
-    return v;
-  };
-  const cols = (job.columns || []).map((c) => ({
-    title: c, field: c, headerSort: true, resizable: true,
-    formatter: cellFormatter,
-  }));
-  if (state.table) { state.table.destroy(); state.table = null; }
+async function showSheet(name) {
+  const job = state.job;
+  state.sheet = name;
+  document.querySelectorAll("#sheet-tabs .tab").forEach((b) =>
+    b.classList.toggle("active", b.dataset.sheet === name));
+  try {
+    const data = await api(`/api/jobs/${job.job_id}/sheets/${encodeURIComponent(name)}`);
+    if (state.sheet !== name || state.job !== job) return;
+    state.sheetData = data;
+    $("#row-count").textContent = data.truncated
+      ? `showing ${data.rows.length} of ${data.row_count} rows (export for all)`
+      : `${data.row_count} rows · ${data.columns.length} columns`;
+    renderTable();
+    renderFeaturePicker();
+  } catch (e) {
+    $("#row-count").textContent = e.message;
+  }
+}
+
+const fmtNum = (v) => {
+  if (typeof v !== "number") return String(v);
+  if (Number.isInteger(v)) return String(v);
+  const a = Math.abs(v);
+  return a !== 0 && (a < 1e-3 || a >= 1e6) ? v.toExponential(3) : String(+v.toPrecision(5));
+};
+
+function cellFormatter(cell) {
+  const v = cell.getValue();
+  if (v == null) return "";
+  if (Array.isArray(v)) {
+    const shown = v.slice(0, 6).map((x) => (x == null ? "–" : fmtNum(x))).join(", ");
+    return `<span class="list" title="${esc(v.map((x) => (x == null ? "" : x)).join(", "))}">[${esc(shown)}${v.length > 6 ? ", …" : ""}] <span class="dim">n=${v.length}</span></span>`;
+  }
+  if (typeof v === "object") return esc(JSON.stringify(v));
+  return esc(fmtNum(v));
+}
+
+function renderTable() {
   if (typeof Tabulator === "undefined") {
-    setTimeout(() => renderResults(job), 200);
+    setTimeout(renderTable, 200);
     return;
   }
+  const data = state.sheetData;
+  if (!data) return;
+  const hidden = hiddenColumns();
+  const cols = data.columns.map((c) => ({
+    title: c, field: c, headerSort: true, resizable: true,
+    formatter: cellFormatter, frozen: c === "filename",
+    visible: c === "filename" || !hidden.has(c),
+    headerTooltip: true, maxWidth: 320,
+  }));
+  if (state.table) { state.table.destroy(); state.table = null; }
+  // Tabulator treats "." in field names as nested paths; disable that.
   state.table = new Tabulator("#results-table", {
-    data: job.preview,
+    data: data.rows,
     columns: cols,
-    layout: "fitDataStretch",
+    nestedFieldSeparator: false,
+    layout: "fitDataTable",
     height: "100%",
     placeholder: "no rows",
   });
 }
 
+// ---------------------------------------------------------------- feature picker
+const storageKey = () => `gigaseal.hidden.${state.job?.module}.${state.sheet}`;
+
+function hiddenColumns() {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(storageKey()) || "[]"));
+  } catch { return new Set(); }
+}
+
+function setHiddenColumns(set) {
+  localStorage.setItem(storageKey(), JSON.stringify([...set]));
+  if (state.table) {
+    for (const c of state.sheetData.columns) {
+      if (c === "filename") continue;
+      if (set.has(c)) state.table.hideColumn(c); else state.table.showColumn(c);
+    }
+  }
+  updatePickerCount();
+}
+
+// Group columns into readable families: the module (preset Cell Summary
+// columns are "<module>.<feature>"), otherwise the leading word
+// ("mean", "rheobase", "Sweep", "spike", …).
+function groupOf(col) {
+  const dot = col.indexOf(".");
+  if (dot > 0 && /^[a-z_]+$/.test(col.slice(0, dot))) return col.slice(0, dot);
+  const m = col.match(/^([A-Za-z]+)/);
+  return m ? m[1].toLowerCase() : "other";
+}
+
+function renderFeaturePicker() {
+  const data = state.sheetData;
+  const box = $("#feature-groups");
+  box.innerHTML = "";
+  if (!data) return;
+  const hidden = hiddenColumns();
+  const groups = new Map();
+  for (const c of data.columns) {
+    if (c === "filename") continue;
+    const g = groupOf(c);
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(c);
+  }
+  const filter = $("#feature-search").value.trim().toLowerCase();
+  for (const [g, cols] of groups) {
+    const shown = cols.filter((c) => !filter || c.toLowerCase().includes(filter));
+    if (!shown.length) continue;
+    const det = document.createElement("details");
+    det.open = Boolean(filter) || groups.size <= 6;
+    const sum = document.createElement("summary");
+    const gcb = document.createElement("input");
+    gcb.type = "checkbox";
+    const nOn = cols.filter((c) => !hidden.has(c)).length;
+    gcb.checked = nOn === cols.length;
+    gcb.indeterminate = nOn > 0 && nOn < cols.length;
+    gcb.addEventListener("click", (ev) => ev.stopPropagation());
+    gcb.addEventListener("change", () => {
+      const h = hiddenColumns();
+      for (const c of shown) { if (gcb.checked) h.delete(c); else h.add(c); }
+      setHiddenColumns(h);
+      renderFeaturePicker();
+    });
+    sum.appendChild(gcb);
+    sum.appendChild(document.createTextNode(` ${g} `));
+    const cnt = document.createElement("span");
+    cnt.className = "dim";
+    cnt.textContent = `(${cols.length})`;
+    sum.appendChild(cnt);
+    det.appendChild(sum);
+    for (const c of shown) {
+      const lab = document.createElement("label");
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = !hidden.has(c);
+      cb.addEventListener("change", () => {
+        const h = hiddenColumns();
+        if (cb.checked) h.delete(c); else h.add(c);
+        setHiddenColumns(h);
+      });
+      lab.appendChild(cb);
+      lab.appendChild(document.createTextNode(" " + c));
+      det.appendChild(lab);
+    }
+    box.appendChild(det);
+  }
+  updatePickerCount();
+}
+
+function updatePickerCount() {
+  const data = state.sheetData;
+  if (!data) return;
+  const total = data.columns.length - 1;
+  const hidden = [...hiddenColumns()].filter((c) => data.columns.includes(c)).length;
+  $("#features-btn").textContent = hidden
+    ? `features (${total - hidden}/${total})…` : "features…";
+}
+
+function setAllFeatures(on) {
+  const data = state.sheetData;
+  if (!data) return;
+  const filter = $("#feature-search").value.trim().toLowerCase();
+  const h = hiddenColumns();
+  for (const c of data.columns) {
+    if (c === "filename" || (filter && !c.toLowerCase().includes(filter))) continue;
+    if (on) h.delete(c); else h.add(c);
+  }
+  setHiddenColumns(h);
+  renderFeaturePicker();
+}
+
+$("#features-btn")?.addEventListener("click", () => {
+  const p = $("#feature-picker");
+  p.hidden = !p.hidden;
+});
+$("#features-close")?.addEventListener("click", () => { $("#feature-picker").hidden = true; });
+$("#features-all")?.addEventListener("click", () => setAllFeatures(true));
+$("#features-none")?.addEventListener("click", () => setAllFeatures(false));
+$("#feature-search")?.addEventListener("input", renderFeaturePicker);
+
+// ---------------------------------------------------------------- export
+// Exports honour the per-sheet feature selection stored in localStorage.
+function selectedColumnsBySheet() {
+  const out = {};
+  const job = state.job;
+  for (const s of job.sheets || []) {
+    const key = `gigaseal.hidden.${job.module}.${s.name}`;
+    let hidden;
+    try { hidden = new Set(JSON.parse(localStorage.getItem(key) || "[]")); }
+    catch { hidden = new Set(); }
+    if (!s.columns.some((c) => hidden.has(c))) continue;
+    out[s.name] = s.columns.filter((c) => !hidden.has(c));
+  }
+  return out;
+}
+
+async function exportResults(format) {
+  const job = state.job;
+  if (!job) return;
+  const body = { format, columns: selectedColumnsBySheet() };
+  if (format === "csv") body.sheet = state.sheet;
+  try {
+    const r = await fetch(`/api/jobs/${job.job_id}/export`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) {
+      let msg = r.statusText;
+      try { msg = (await r.json()).error || msg; } catch { /* non-JSON */ }
+      throw new Error(msg);
+    }
+    const blob = await r.blob();
+    const cd = r.headers.get("Content-Disposition") || "";
+    const m = cd.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = m ? decodeURIComponent(m[1]) : `gigaseal_results.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } catch (e) {
+    alert(`export failed: ${e.message}`);
+  }
+}
+
+$("#export-xlsx")?.addEventListener("click", () => exportResults("xlsx"));
+$("#export-zip")?.addEventListener("click", () => exportResults("zip"));
+$("#export-csv")?.addEventListener("click", () => exportResults("csv"));
+
 init().catch((e) => {
   console.error(e);
-  alert("startup failed: " + e.message);
+  setJobStatus("startup failed: " + e.message, "error");
 });

@@ -1,0 +1,17 @@
+.git
+.github
+.venv
+.vscode
+.pytest_cache
+**/__pycache__
+**/*.pyc
+build/
+dist/
+*.egg-info
+docs/
+notebooks/
+tests/
+deploy/
+# Only the demo ABFs are used at runtime.
+data/*
+!data/demo_data_*.abf

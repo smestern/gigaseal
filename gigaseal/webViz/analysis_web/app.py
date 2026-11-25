@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import logging
+import re
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -15,9 +17,13 @@ from flask import (
     session as flask_session,
 )
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
+from werkzeug.middleware.proxy_fix import ProxyFix
 
+from . import results as results_mod
 from .config import WebConfig, get_config
-from .jobs import JobManager, JobRejected
+from .jobs import Job, JobManager, JobRejected
+from .json_provider import SafeJSONProvider
+from .presets import get_preset, list_presets
 from .session import QuotaError, SessionStore
 from .traces import load_trace_payload
 
@@ -26,6 +32,15 @@ logger = logging.getLogger(__name__)
 _THIS = Path(__file__).resolve().parent
 _TEMPLATES = _THIS / "templates"
 _STATIC = _THIS / "static"
+
+# Hard cap on rows returned by the JSON sheet endpoint (exports are uncapped).
+_MAX_SHEET_ROWS = 20000
+
+_EXPORT_MIMETYPES = {
+    "csv": "text/csv",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "zip": "application/zip",
+}
 
 
 def create_app(config: Optional[WebConfig] = None) -> Flask:
@@ -40,12 +55,18 @@ def create_app(config: Optional[WebConfig] = None) -> Flask:
         static_url_path="/static",
     )
     app.config["SECRET_KEY"] = cfg.secret_key
-    # Reject NaN / Infinity in responses — browsers' JSON.parse can't read
-    # them, so emitting them silently breaks the polling UI.
-    try:
-        app.json.allow_nan = False  # Flask >= 2.2
-    except AttributeError:  # pragma: no cover — older Flask
-        pass
+    app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+    # Every response goes through a NaN-scrubbing provider: bare NaN /
+    # Infinity tokens are invalid JSON and break the browser's JSON.parse.
+    app.json = SafeJSONProvider(app)
+    if cfg.trust_proxy:
+        n = cfg.trust_proxy
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=n, x_proto=n, x_host=n)
+    if cfg.profile == "public" and not cfg.secret_key_from_env:
+        logger.warning(
+            "GIGASEAL_SECRET_KEY is not set; sessions will reset on every"
+            " restart/redeploy and cannot be shared between workers"
+        )
     if cfg.max_upload_bytes is not None:
         # Flask checks this against the Content-Length header before reading
         # the body. Add a small fudge factor for multipart overhead.
@@ -78,8 +99,9 @@ def _register_auth(app: Flask, cfg: WebConfig) -> None:
 
     @app.before_request
     def _check_token():
-        # Static assets are public so the login banner can render.
-        if request.path.startswith("/static/"):
+        # Static assets are public so the login banner can render; the
+        # health probe must work without credentials.
+        if request.path.startswith("/static/") or request.path == "/healthz":
             return None
         header = request.headers.get("Authorization", "")
         token = header.removeprefix("Bearer ").strip()
@@ -273,9 +295,17 @@ def _register_routes(
             }
         )
 
+    @app.get("/healthz")
+    def healthz():
+        return jsonify({"status": "ok"})
+
     @app.get("/api/modules")
     def api_modules():
         return jsonify(_list_modules())
+
+    @app.get("/api/presets")
+    def api_presets():
+        return jsonify(list_presets())
 
     # ------------------------------------------------------------------
     # Files
@@ -359,25 +389,45 @@ def _register_routes(
     def api_submit_job():
         sid = _current_sid(sessions)
         body = request.get_json(silent=True) or {}
+        preset_id = body.get("preset")
         module_name = body.get("module")
-        if not module_name:
-            return jsonify({"error": "missing 'module'"}), 400
-
-        modules = _list_modules()
-        if module_name not in modules:
-            return jsonify({"error": f"unknown module: {module_name}"}), 400
-
-        # Coerce parameters using the module's declared types.
-        type_map = {p["name"]: p["type"] for p in modules[module_name]["parameters"]}
         raw_params = body.get("params") or {}
-        params: Dict[str, Any] = {}
-        for pname, raw in raw_params.items():
-            if pname not in type_map:
-                continue
-            try:
-                params[pname] = _coerce_param(type_map[pname], raw)
-            except (TypeError, ValueError) as exc:
-                return jsonify({"error": f"bad value for {pname!r}: {exc}"}), 400
+        if not isinstance(raw_params, dict):
+            return jsonify({"error": "'params' must be an object"}), 400
+        modules = _list_modules()
+
+        if preset_id:
+            preset = get_preset(preset_id)
+            if preset is None:
+                return jsonify({"error": f"unknown preset: {preset_id}"}), 400
+            module_names = preset["modules"]
+            # Presets take per-module overrides: {"spike": {...}, "rmp": {...}}.
+            raw_by_module = raw_params
+        elif module_name:
+            if module_name not in modules:
+                return jsonify({"error": f"unknown module: {module_name}"}), 400
+            module_names = [module_name]
+            raw_by_module = {module_name: raw_params}
+        else:
+            return jsonify({"error": "missing 'module' or 'preset'"}), 400
+
+        # Coerce parameters using each module's declared types.
+        params: Dict[str, Dict[str, Any]] = {}
+        for name in module_names:
+            raw = raw_by_module.get(name) or {}
+            if not isinstance(raw, dict):
+                return jsonify({"error": f"params for {name!r} must be an object"}), 400
+            type_map = {p["name"]: p["type"] for p in modules.get(name, {}).get("parameters", [])}
+            coerced: Dict[str, Any] = {}
+            for pname, value in raw.items():
+                if pname not in type_map:
+                    continue
+                try:
+                    coerced[pname] = _coerce_param(type_map[pname], value)
+                except (TypeError, ValueError) as exc:
+                    return jsonify({"error": f"bad value for {name}.{pname}: {exc}"}), 400
+            if coerced:
+                params[name] = coerced
 
         requested_files = body.get("files") or []
         if not requested_files:
@@ -399,16 +449,24 @@ def _register_routes(
             except (TypeError, ValueError):
                 return jsonify({"error": "selected_sweeps must be ints"}), 400
 
-        result_dir = sessions.dir_for(sid, create=True) / "results"
         job = jobs.submit(
             session_id=sid,
-            module_name=module_name,
+            modules=module_names,
             file_paths=resolved,
             params=params,
             selected_sweeps=selected_sweeps,
-            result_dir=result_dir,
+            preset=preset_id or None,
         )
         return jsonify(job.to_dict()), 202
+
+    def _finished_job(job_id: str) -> Job:
+        sid = _current_sid(sessions)
+        job = jobs.get(sid, job_id)
+        if job is None:
+            abort(404, description="job not found")
+        if job.status != "done" or not job.sheets:
+            abort(404, description="result not available")
+        return job
 
     @app.get("/api/jobs/<job_id>")
     def api_job_status(job_id: str):
@@ -418,36 +476,75 @@ def _register_routes(
             abort(404, description="job not found")
         return jsonify(job.to_dict())
 
-    @app.get("/api/jobs/<job_id>/export.<fmt>")
-    def api_job_export(job_id: str, fmt: str):
-        sid = _current_sid(sessions)
-        job = jobs.get(sid, job_id)
-        if job is None or job.status != "done" or job.result_path is None:
-            abort(404, description="result not available")
+    @app.get("/api/jobs/<job_id>/sheets/<path:sheet>")
+    def api_job_sheet(job_id: str, sheet: str):
+        """Rows of one result sheet. ``?filename=`` filters to one file."""
+        job = _finished_job(job_id)
+        df = job.sheet(sheet)
+        if df is None:
+            abort(404, description=f"unknown sheet: {sheet}")
+        filename = request.args.get("filename")
+        if filename and results_mod.KEY in df.columns:
+            df = df[df[results_mod.KEY] == filename]
+        total = int(len(df))
+        df = df.head(_MAX_SHEET_ROWS)
+        return jsonify(
+            {
+                "name": sheet,
+                "columns": [str(c) for c in df.columns],
+                "row_count": total,
+                "truncated": total > len(df),
+                "rows": df.to_dict(orient="records"),
+            }
+        )
+
+    def _send_export(job: Job, fmt: str, sheets, sheet_name: Optional[str]):
+        stem = f"gigaseal_{job.label}_{job.job_id}"
         if fmt == "csv":
+            name = sheet_name or next(iter(sheets), None)
+            if name is None or name not in sheets:
+                abort(404, description=f"unknown sheet: {sheet_name}")
+            safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "sheet"
             return send_file(
-                job.result_path,
-                mimetype="text/csv",
+                io.BytesIO(results_mod.to_csv_bytes(sheets[name])),
+                mimetype=_EXPORT_MIMETYPES["csv"],
                 as_attachment=True,
-                download_name=f"gigaseal_{job.module_name}_{job_id}.csv",
+                download_name=f"{stem}_{safe}.csv",
             )
         if fmt == "xlsx":
-            import io
+            buf = results_mod.to_xlsx(sheets)
+        elif fmt == "zip":
+            buf = results_mod.to_zip(sheets)
+        else:
+            abort(400, description=f"unsupported format: {fmt}")
+        return send_file(
+            buf,
+            mimetype=_EXPORT_MIMETYPES[fmt],
+            as_attachment=True,
+            download_name=f"{stem}.{fmt}",
+        )
 
-            import pandas as pd
+    @app.get("/api/jobs/<job_id>/export.<fmt>")
+    def api_job_export(job_id: str, fmt: str):
+        """Full export. csv → one sheet (``?sheet=``, default first); xlsx / zip → all sheets."""
+        job = _finished_job(job_id)
+        return _send_export(job, fmt, job.sheets, request.args.get("sheet"))
 
-            df = pd.read_csv(job.result_path)
-            buf = io.BytesIO()
-            with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-                df.to_excel(writer, index=False, sheet_name="results")
-            buf.seek(0)
-            return send_file(
-                buf,
-                mimetype=(
-                    "application/vnd.openxmlformats-officedocument."
-                    "spreadsheetml.sheet"
-                ),
-                as_attachment=True,
-                download_name=f"gigaseal_{job.module_name}_{job_id}.xlsx",
-            )
-        abort(400, description=f"unsupported format: {fmt}")
+    @app.post("/api/jobs/<job_id>/export")
+    def api_job_export_selection(job_id: str):
+        """Export with a feature selection.
+
+        Body: ``{"format": "xlsx"|"zip"|"csv", "sheet": <name>,
+        "sheets": [<names>], "columns": {<sheet>: [<column>, ...]}}``.
+        Sheets missing from ``columns`` are exported whole; ``filename`` is
+        always kept.
+        """
+        job = _finished_job(job_id)
+        body = request.get_json(silent=True) or {}
+        fmt = str(body.get("format") or "xlsx")
+        columns = body.get("columns") or {}
+        only = body.get("sheets")
+        if not isinstance(columns, dict) or (only is not None and not isinstance(only, list)):
+            return jsonify({"error": "'columns' must be an object and 'sheets' a list"}), 400
+        sheets = results_mod.apply_selection(job.sheets, columns=columns, only=only)
+        return _send_export(job, fmt, sheets, body.get("sheet"))

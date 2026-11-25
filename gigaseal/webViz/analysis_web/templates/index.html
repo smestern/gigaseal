@@ -25,7 +25,7 @@
     </div>
     <nav>
       <a href="/about">about</a>
-      <a href="https://github.com/smestern/pyAPisolation" target="_blank" rel="noopener">source</a>
+      <a href="https://github.com/smestern/gigaseal" target="_blank" rel="noopener">source</a>
     </nav>
   </header>
 
@@ -55,13 +55,22 @@
 
     <section id="analysis-panel" class="panel">
       <h2>analysis</h2>
-      <label for="module-select">module</label>
-      <select id="module-select"></select>
-      <p id="module-doc" class="muted"></p>
-      <form id="param-form" class="param-form"></form>
+      <label for="preset-select">what to extract</label>
+      <select id="preset-select"></select>
+      <p id="preset-doc" class="muted"></p>
+      <div id="custom-block" hidden>
+        <label for="module-select">module</label>
+        <select id="module-select"></select>
+        <p id="module-doc" class="muted"></p>
+      </div>
+      <div class="params-head">
+        <span>parameters</span>
+        <button id="reset-params" type="button" class="mini" title="restore default values">reset</button>
+      </div>
+      <div id="param-form" class="param-form"></div>
       <div class="run-row">
         <button id="run-current-btn" type="button" disabled>run current file</button>
-        <button id="run-batch-btn" type="button" disabled>run batch</button>
+        <button id="run-batch-btn" type="button" disabled>run all files</button>
       </div>
       <div id="job-status" class="job-status"></div>
     </section>
@@ -79,11 +88,30 @@
     <section id="results-panel" class="panel results-panel">
       <h2>results</h2>
       <div class="results-actions">
-        <button id="export-csv" type="button" disabled>export CSV</button>
-        <button id="export-xlsx" type="button" disabled>export XLSX</button>
+        <button id="features-btn" type="button" disabled title="choose which features (columns) to show and export">features…</button>
+        <button id="export-xlsx" type="button" disabled title="all sheets, one workbook">Excel (all sheets)</button>
+        <button id="export-zip" type="button" disabled title="one CSV per sheet">CSVs (.zip)</button>
+        <button id="export-csv" type="button" disabled title="the sheet shown below">CSV (this sheet)</button>
         <span id="row-count" class="muted"></span>
       </div>
-      <div id="results-table"></div>
+      <div id="sheet-tabs" class="sheet-tabs" role="tablist"></div>
+      <details id="job-warnings" class="job-warnings" hidden>
+        <summary></summary>
+        <ul></ul>
+      </details>
+      <div class="results-body">
+        <div id="results-table"></div>
+        <aside id="feature-picker" class="feature-picker" hidden>
+          <div class="picker-head">
+            <input type="search" id="feature-search" placeholder="filter features…" />
+            <button type="button" id="features-all">all</button>
+            <button type="button" id="features-none">none</button>
+            <button type="button" id="features-close" title="close">×</button>
+          </div>
+          <p class="muted picker-note">Selection applies to the table and to exports, and is remembered for this analysis.</p>
+          <div id="feature-groups"></div>
+        </aside>
+      </div>
     </section>
 
   </main>

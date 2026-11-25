@@ -73,8 +73,14 @@ class WebConfig:
     # Demo dataset preload (public profile only).
     demo_dataset_path: Optional[Path] = None
 
+    # Number of reverse proxies in front of the app (Railway / Fly / Render
+    # each add one). >0 makes Flask trust X-Forwarded-For / -Proto so rate
+    # limiting keys on the real client IP.
+    trust_proxy: int = 0
+
     # Flask secret for signed session cookies.
     secret_key: str = field(default_factory=lambda: secrets.token_hex(32))
+    secret_key_from_env: bool = False
 
     @property
     def max_upload_bytes(self) -> Optional[int]:
@@ -97,6 +103,7 @@ def _public_defaults() -> WebConfig:
         job_cpu_seconds=120,
         job_memory_mb=1024,
         demo_dataset_path=repo_data if repo_data.is_dir() else None,
+        trust_proxy=1,
     )
 
 
@@ -139,6 +146,15 @@ def get_config() -> WebConfig:
     secret = os.environ.get("GIGASEAL_SECRET_KEY")
     if secret:
         cfg.secret_key = secret
+        cfg.secret_key_from_env = True
+
+    demo_dir = os.environ.get("GIGASEAL_DEMO_DIR")
+    if demo_dir and cfg.profile == "public":
+        cfg.demo_dataset_path = Path(demo_dir) if Path(demo_dir).is_dir() else None
+
+    trust_proxy = _env_int("GIGASEAL_TRUST_PROXY", None)
+    if trust_proxy is not None:
+        cfg.trust_proxy = max(0, trust_proxy)
 
     cfg.session_root.mkdir(parents=True, exist_ok=True)
     return cfg

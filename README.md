@@ -2,6 +2,8 @@
 
 A Python package for batch electrophysiology feature extraction, analysis, and visualization of ABF files. Built for the Inoue Lab @ Western University.
 
+
+
 > **`gigaseal` is the continuation of [`pyAPisolation`](https://github.com/smestern/pyAPisolation).** The original `pyAPisolation` code is frozen for reproducibility of its associated publication. See [History & Citation](#history--citation).
 
 ![](PVN_CLAMP.PNG)
@@ -69,6 +71,13 @@ Launch the desktop GUI (requires `[gui]` installation):
 ```bash
 spike_finder
 ```
+
+### Web App
+
+A browser version (upload ABF/NWB → presets or single modules → multi-sheet
+Excel / CSV export) lives in `gigaseal/webViz/analysis_web`. Run it with
+`docker build -t gigaseal-web . && docker run -p 8000:8000 gigaseal-web`, or
+deploy to Railway / Fly / Render — see [deploy/public/README.md](deploy/public/README.md).
 
 ## Supported File Formats
 

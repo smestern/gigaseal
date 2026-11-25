@@ -1,19 +1,25 @@
 # Multi-stage Dockerfile for the gigaseal analysis web app.
 #
 # Build:   docker build -t gigaseal-web .
-# Public:  docker run -p 8000:8000 -e GIGASEAL_WEB_PROFILE=public gigaseal-web
+# Public:  docker run -p 8000:8000 -e GIGASEAL_SECRET_KEY=$(openssl rand -hex 32) gigaseal-web
 # Lab:     docker run -p 8000:8000 -e GIGASEAL_WEB_PROFILE=lab \
 #              -e GIGASEAL_API_TOKEN=changeme \
 #              -v /data:/data:ro -e GIGASEAL_SERVER_PATH_ROOT=/data \
 #              gigaseal-web
+#
+# Railway / Fly / Render inject $PORT; it defaults to 8000 locally.
 
 FROM python:3.11-slim AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    GIGASEAL_WEB_PROFILE=lab \
-    GIGASEAL_SESSION_DIR=/var/lib/gigaseal/sessions
+    MPLBACKEND=Agg \
+    GIGASEAL_WEB_PROFILE=public \
+    GIGASEAL_SESSION_DIR=/var/lib/gigaseal/sessions \
+    GIGASEAL_DEMO_DIR=/app/data \
+    PORT=8000 \
+    WEB_THREADS=8
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
@@ -22,13 +28,13 @@ RUN apt-get update \
 
 WORKDIR /app
 
-# Install dependencies first for better layer caching.
 COPY pyproject.toml README.md ./
 COPY gigaseal/ ./gigaseal/
+# Only the demo recordings are needed at runtime (see .dockerignore).
 COPY data/ ./data/
 
 RUN pip install --upgrade pip \
- && pip install ".[server]" "flask-limiter>=3.0" "pyarrow>=12.0"
+ && pip install ".[server]"
 
 RUN mkdir -p /var/lib/gigaseal/sessions \
  && useradd -m -u 1000 gigaseal \
@@ -38,12 +44,17 @@ USER gigaseal
 
 EXPOSE 8000
 
-# 2 workers keeps free-tier RAM happy; --max-requests recycles them
-# defensively. The job queue inside the app has its own concurrency cap.
-CMD ["gunicorn", \
-     "-w", "2", \
-     "-b", "0.0.0.0:8000", \
-     "--timeout", "300", \
-     "--max-requests", "50", \
-     "--max-requests-jitter", "10", \
-     "gigaseal.webViz.analysis_web.wsgi:app"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s \
+    CMD curl -fsS "http://127.0.0.1:${PORT}/healthz" || exit 1
+
+# Exactly ONE worker: uploads' job records and results live in that
+# process's memory, so a second worker would 404 on job polls. Threads give
+# request concurrency; the job queue has its own cap. No --max-requests —
+# recycling the worker would wipe in-flight jobs.
+CMD exec gunicorn \
+     --workers 1 \
+     --threads "${WEB_THREADS}" \
+     --bind "0.0.0.0:${PORT}" \
+     --timeout 300 \
+     --access-logfile - \
+     gigaseal.webViz.analysis_web.wsgi:app

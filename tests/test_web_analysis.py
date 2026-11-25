@@ -201,3 +201,186 @@ def test_round_trip_upload_run_export(lab_app):
     r = client.get(f"/api/jobs/{job_id}/export.csv")
     assert r.status_code == 200
     assert r.data.splitlines()[0]  # has a header row
+
+
+# ----------------------------------------------------------------------
+# strict JSON, presets, sheets, exports, deploy
+# ----------------------------------------------------------------------
+
+
+def _strict_json(raw: bytes):
+    import json
+
+    def _reject(token):
+        raise ValueError(f"non-standard JSON token {token}")
+
+    return json.loads(raw, parse_constant=_reject)
+
+
+def _upload_demo(client):
+    with open(DEMO_ABF, "rb") as fh:
+        r = client.post(
+            "/api/files",
+            data={"files": (fh, DEMO_ABF.name)},
+            content_type="multipart/form-data",
+        )
+    assert r.status_code == 200, r.data
+
+
+def _run_job(client, payload, timeout=180):
+    submit = client.post("/api/jobs", json=payload)
+    assert submit.status_code == 202, submit.data
+    job_id = submit.get_json()["job_id"]
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        r = client.get(f"/api/jobs/{job_id}")
+        job = _strict_json(r.data)
+        if job["status"] in ("done", "error"):
+            assert job["status"] == "done", job.get("error")
+            return job
+        time.sleep(0.3)
+    raise AssertionError("job did not finish")
+
+
+def test_responses_never_emit_nan_tokens(public_app):
+    import numpy as np
+    from flask import jsonify
+
+    with public_app.app_context():
+        r = jsonify(
+            {"a": float("nan"), "b": np.float64("inf"), "c": np.array([1.0, np.nan])}
+        )
+    assert _strict_json(r.data) == {"a": None, "b": None, "c": [1.0, None]}
+
+
+def test_trace_handles_nan_and_ragged_sweeps(public_app, monkeypatch):
+    import numpy as np
+
+    import gigaseal.loadFile as lf
+
+    t_long, t_short = np.linspace(0, 1, 10), np.linspace(0, 0.5, 5)
+    y_long = np.where(np.arange(10) == 3, np.nan, 1.0)
+    fake = (
+        np.array([t_long, t_short], dtype=object),
+        np.array([y_long, np.ones(5)], dtype=object),
+        np.array([np.zeros(10), np.full(5, np.inf)], dtype=object),
+    )
+    monkeypatch.setattr(lf, "loadFile", lambda *_a, **_k: fake)
+
+    client = public_app.test_client()
+    assert _upload(client, "ragged.nwb", b"FAKE").status_code == 200
+    r = client.get("/api/trace/ragged.nwb")
+    assert r.status_code == 200, r.data
+    body = _strict_json(r.data)
+    assert body["sweep_count"] == 2
+    assert body["sweeps"][0]["voltage"][3] is None
+    assert body["sweeps"][1]["command"] == [None] * 5
+    assert len(body["sweeps"][1]["time"]) == 5
+
+
+def test_healthz_bypasses_auth(lab_app_with_auth):
+    r = lab_app_with_auth.test_client().get("/healthz")
+    assert r.status_code == 200
+    assert r.get_json() == {"status": "ok"}
+
+
+def test_presets_only_list_registered_modules(public_app):
+    from gigaseal.analysis import get_all
+
+    registered = set(get_all())
+    presets = public_app.test_client().get("/api/presets").get_json()
+    assert presets
+    for p in presets:
+        assert p["modules"] and set(p["modules"]) <= registered
+
+
+@pytest.mark.skipif(not DEMO_ABF.is_file(), reason="bundled demo ABF missing")
+def test_preset_cell_summary_and_exports(lab_app):
+    import zipfile
+
+    import openpyxl
+
+    client = lab_app.test_client()
+    _upload_demo(client)
+    job = _run_job(client, {"preset": "passive"})
+
+    names = [s["name"] for s in job["sheets"]]
+    assert names[0] == "Cell Summary"
+    assert {"rmp · Summary", "subthreshold · Raw"} <= set(names)
+
+    sheet = _strict_json(
+        client.get(f"/api/jobs/{job['job_id']}/sheets/Cell Summary").data
+    )
+    assert sheet["columns"][0] == "filename"
+    assert [row["filename"] for row in sheet["rows"]] == [DEMO_ABF.name]
+    assert any(c.startswith("rmp.") for c in sheet["columns"])
+    assert any(c.startswith("subthreshold.") for c in sheet["columns"])
+    assert "rmp.sweep_number" not in sheet["columns"]
+
+    r = client.get(f"/api/jobs/{job['job_id']}/export.xlsx")
+    assert r.status_code == 200
+    wb = openpyxl.load_workbook(io.BytesIO(r.data))
+    assert len(wb.sheetnames) == len(names)
+
+    r = client.get(f"/api/jobs/{job['job_id']}/export.zip")
+    assert len(zipfile.ZipFile(io.BytesIO(r.data)).namelist()) == len(names)
+
+    keep = next(c for c in sheet["columns"] if c.startswith("rmp."))
+    r = client.post(
+        f"/api/jobs/{job['job_id']}/export",
+        json={"format": "csv", "sheet": "Cell Summary",
+              "columns": {"Cell Summary": [keep]}},
+    )
+    assert r.status_code == 200
+    assert r.data.decode().splitlines()[0] == f"filename,{keep}"
+
+
+@pytest.mark.skipif(not DEMO_ABF.is_file(), reason="bundled demo ABF missing")
+def test_legacy_spike_uses_desktop_sheet_layout(lab_app):
+    from gigaseal.featureExtractor import running_lab
+
+    client = lab_app.test_client()
+    _upload_demo(client)
+    job = _run_job(client, {"module": "legacy_spike"})
+
+    names = [s["name"] for s in job["sheets"]]
+    assert names[0] == "Spike Count"
+    assert set(running_lab) <= set(names)
+
+    first = job["sheets"][0]
+    assert first["columns"][:2] == ["filename", "protocol"]
+    assert "foldername" not in first["columns"]
+    # organize_data_frames puts mean_* features before per-sweep columns.
+    cols = first["columns"]
+    assert cols.index("mean_current") < cols.index("Sweep 001 spike count")
+
+    rows = client.get(
+        f"/api/jobs/{job['job_id']}/sheets/Spike Count"
+    ).get_json()["rows"]
+    assert rows[0]["filename"] == DEMO_ABF.name
+
+
+def test_preset_rejects_bad_param_value(public_app):
+    client = public_app.test_client()
+    assert _upload(client, "x.abf", b"FAKE").status_code == 200
+    r = client.post(
+        "/api/jobs",
+        json={"preset": "spike_features", "params": {"spike": {"dv_cutoff": "abc"}}},
+    )
+    assert r.status_code == 400
+    assert b"spike.dv_cutoff" in r.data
+
+
+@pytest.mark.skipif(not DEMO_ABF.is_file(), reason="bundled demo ABF missing")
+def test_preset_applies_per_module_params(lab_app):
+    client = lab_app.test_client()
+    _upload_demo(client)
+    # An unreachable peak threshold must suppress every spike.
+    job = _run_job(
+        client,
+        {"preset": "spike_features", "params": {"spike": {"min_peak": 1000.0}}},
+    )
+    rows = client.get(
+        f"/api/jobs/{job['job_id']}/sheets/Summary"
+    ).get_json()["rows"]
+    assert rows[0]["spike_count"] == 0
