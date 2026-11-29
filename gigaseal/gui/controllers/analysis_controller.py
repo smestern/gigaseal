@@ -75,10 +75,15 @@ class AnalysisController(QObject):
     # File loading
     # ------------------------------------------------------------------
 
-    def load_file(self, file_path: str):
-        """Load an ABF file into a cellData container."""
+    def load_file(self, file_path: str, protocol: Optional[str] = None):
+        """Load an ABF / NWB file into a cellData container.
+
+        *protocol* picks which protocol of a multi-protocol NWB file to load
+        (``None`` -> the first one recorded); for ABF it may only name the
+        file's own protocol.
+        """
         from gigaseal.dataset import cellData
-        self._celldata = cellData(file_path)
+        self._celldata = cellData(file_path, protocol=protocol or None)
         self._current_file = file_path
         return self._celldata
 
@@ -150,8 +155,14 @@ class AnalysisController(QObject):
             try:
                 start = params.get("start", 0.0)
                 end = params.get("end", 0.0)
+                # pass (a copy of) the loaded cellData, not the path: re-reading
+                # an NWB file by path would analyse its first protocol instead
+                # of the selected one. analyze_subthres reassigns data arrays,
+                # so the copy keeps the plotted data untouched.
+                # The panel's 0 means "whole sweep", analyze_subthres' None does.
                 df, _ = analyze_subthres(
-                    file=self._current_file, start=start, end=end
+                    file=copy.copy(self._celldata),
+                    start_sear=start or None, end_sear=end or None,
                 )
                 result_payload["subthres_df"] = df
             except Exception as exc:

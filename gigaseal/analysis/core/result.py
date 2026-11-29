@@ -186,7 +186,8 @@ class AnalysisResult:
             sweep_results=[],
             errors=all_errors,
             warnings=all_warnings,
-            metadata={"file_count": len(results), "files": all_files},
+            metadata={"file_count": len(results), "files": all_files,
+                      "protocols": [r.metadata.get("protocol", "") for r in results]},
             summary_spec=results[0].summary_spec,
         )
         # Stash the pre-built DataFrame so to_dataframe() returns it
@@ -226,18 +227,32 @@ class AnalysisResult:
         return self._build_dataframe()
 
     def _build_dataframe(self) -> pd.DataFrame:
-        """Build a DataFrame from this single result."""
+        """Build a DataFrame from this single result.
+
+        Rows carry a ``protocol`` column when the source protocol is known
+        (``metadata["protocol"]``): an NWB file can hold several protocols,
+        so ``file`` alone does not identify the recording. The framework's
+        value wins over a ``protocol`` key returned by the module.
+        """
+        protocol = self.metadata.get("protocol") or None
+        head = {"file": self.file_path}
+        if protocol is not None:
+            head["protocol"] = protocol
         if self.sweep_results:
             rows = []
             for i, sweep_dict in enumerate(self.sweep_results):
-                row = {"file": self.file_path, "sweep": i}
+                row = dict(head, sweep=i)
                 row.update(self.data)
                 row.update(sweep_dict)
+                if protocol is not None:
+                    row["protocol"] = protocol
                 rows.append(row)
             return pd.DataFrame(rows)
         else:
-            row = {"file": self.file_path}
+            row = dict(head)
             row.update(self.data)
+            if protocol is not None:
+                row["protocol"] = protocol
             return pd.DataFrame([row])
 
     # ------------------------------------------------------------------
@@ -246,11 +261,13 @@ class AnalysisResult:
 
     def summary_dataframe(self) -> pd.DataFrame:
         """
-        Build a per-file summary: one row per source file.
+        Build a per-recording summary: one row per source file, or per
+        (file, protocol) when rows carry a ``protocol`` column (an NWB file
+        can hold several protocols, which must not be averaged together).
 
         Behaviour is driven by :attr:`summary_spec`.  With no spec (the
         default) the raw DataFrame (one row per sweep) is grouped by its
-        ``file`` column and every *numeric scalar* column is reduced to its
+        ``file`` (and ``protocol``) column and every *numeric scalar* column is reduced to its
         mean; list-valued columns (e.g. per-spike arrays like ``peak_t``) are
         dropped automatically because they are not numeric dtypes.
 
@@ -277,19 +294,22 @@ class AnalysisResult:
 
         spec = self.summary_spec or SummarySpec()
         raw = raw.copy()
+        keys = self._summary_keys(raw)
+        if "protocol" in keys:
+            raw["protocol"] = raw["protocol"].where(raw["protocol"].notna(), "")
 
         # 0) First-spike ("rheobase") extraction must run BEFORE list columns
         #    are collapsed, so it can still see the per-spike arrays.
         first_spike_df = None
         if spec.first_spike is not None:
-            first_spike_df = self._build_first_spike_columns(raw, spec.first_spike)
+            first_spike_df = self._build_first_spike_columns(raw, spec.first_spike, keys)
 
         # 1) Collapse list/array-valued cells to a per-sweep scalar so that
         #    per-spike features can participate in the numeric aggregation.
         if spec.list_reducer is not None:
             raw = self._reduce_list_columns(raw, spec.list_reducer)
 
-        grouped = raw.groupby("file", sort=False)
+        grouped = raw.groupby(self._groupby_arg(keys), sort=False)
 
         # 2) Aggregate numeric columns with per-column reducers.
         numeric = raw.select_dtypes(include="number")
@@ -299,7 +319,7 @@ class AnalysisResult:
         numeric = numeric.drop(columns=[c for c in drop_cols if c in numeric.columns])
 
         if numeric.shape[1] > 0:
-            summary = self._aggregate_numeric(numeric, raw["file"], spec)
+            summary = self._aggregate_numeric(numeric, [raw[k] for k in keys], spec)
         else:
             # No numeric features -- still emit one row per file.
             summary = pd.DataFrame(index=grouped.size().index)
@@ -315,7 +335,7 @@ class AnalysisResult:
 
         # 4) Per-sweep pivot columns (e.g. "Sweep 001 spike count").
         if spec.per_sweep_columns:
-            pivot = self._build_per_sweep_columns(raw, spec.per_sweep_columns)
+            pivot = self._build_per_sweep_columns(raw, spec.per_sweep_columns, keys)
             if not pivot.empty:
                 summary = summary.join(pivot)
 
@@ -324,6 +344,33 @@ class AnalysisResult:
     # ------------------------------------------------------------------
     # Summary helpers
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _summary_keys(raw: pd.DataFrame) -> List[str]:
+        """Columns that identify one recording: ``file``, plus ``protocol``
+        when the rows carry a non-empty one (plain strings only)."""
+        if "protocol" not in raw.columns:
+            return ["file"]
+        values = raw["protocol"]
+        plain = values.map(lambda v: v is None or isinstance(v, str)
+                           or (isinstance(v, float) and np.isnan(v)))
+        if not plain.all() or not values.map(lambda v: isinstance(v, str) and v != "").any():
+            return ["file"]
+        return ["file", "protocol"]
+
+    @staticmethod
+    def _groupby_arg(keys: List[str]):
+        # a bare column name keeps scalar group keys for the single-key case
+        return keys[0] if len(keys) == 1 else keys
+
+    @staticmethod
+    def _keyed_frame(rows: Dict[Any, Dict[str, Any]], keys: List[str]) -> pd.DataFrame:
+        """DataFrame from ``{group key: {column: value}}`` indexed like the groupby on *keys*."""
+        if len(keys) == 1:
+            index = pd.Index(list(rows), name=keys[0])
+        else:
+            index = pd.MultiIndex.from_tuples(list(rows), names=keys)
+        return pd.DataFrame(list(rows.values()), index=index)
 
     @staticmethod
     def _expand_excludes(columns, patterns: List[str]) -> set:
@@ -395,9 +442,11 @@ class AnalysisResult:
 
     @staticmethod
     def _aggregate_numeric(
-        numeric: pd.DataFrame, files: pd.Series, spec: "SummarySpec"
+        numeric: pd.DataFrame, files, spec: "SummarySpec"
     ) -> pd.DataFrame:
-        """Group *numeric* by *files*, applying per-column reducers."""
+        """Group *numeric* by *files* (a key Series, or a list of them), applying per-column reducers."""
+        if isinstance(files, list) and len(files) == 1:
+            files = files[0]
         default = spec.default_reducer or "mean"
         agg_map = {}
         for col in numeric.columns:
@@ -409,10 +458,11 @@ class AnalysisResult:
         return numeric.groupby(files, sort=False).agg(agg_map)
 
     @staticmethod
-    def _build_first_spike_columns(raw: pd.DataFrame, fs: "FirstSpikeSpec") -> pd.DataFrame:
+    def _build_first_spike_columns(raw: pd.DataFrame, fs: "FirstSpikeSpec",
+                                   keys: Optional[List[str]] = None) -> pd.DataFrame:
         """
-        One row per file taken from the *first spike of the first triggering
-        sweep* (rheobase-style features).
+        One row per file (per *keys* group) taken from the *first spike of the
+        first triggering sweep* (rheobase-style features).
 
         For each file the first sweep whose ``fs.trigger`` value is ``> 0`` is
         located (rows are already ordered file-then-sweep).  From that sweep,
@@ -427,8 +477,9 @@ class AnalysisResult:
         if fs.trigger not in raw.columns or not items:
             return pd.DataFrame()
 
+        keys = keys or ["file"]
         rows: Dict[Any, Dict[str, Any]] = {}
-        for file_key, grp in raw.groupby("file", sort=False):
+        for file_key, grp in raw.groupby(AnalysisResult._groupby_arg(keys), sort=False):
             trig = pd.to_numeric(grp[fs.trigger], errors="coerce")
             hit = grp[trig > 0]
             if hit.empty:
@@ -451,8 +502,7 @@ class AnalysisResult:
         if not rows:
             return pd.DataFrame()
 
-        df = pd.DataFrame.from_dict(rows, orient="index")
-        df.index.name = "file"
+        df = AnalysisResult._keyed_frame(rows, keys)
         ordered = [outname for _, outname in items]
         return df.reindex(columns=[c for c in ordered if c in df.columns])
 
@@ -460,9 +510,10 @@ class AnalysisResult:
     def _build_per_sweep_columns(
         raw: pd.DataFrame,
         per_sweep_columns: Union[List[str], Dict[str, str]],
+        keys: Optional[List[str]] = None,
     ) -> pd.DataFrame:
         """
-        Build a per-file frame with one column per (sweep, feature).
+        Build a per-file (per *keys* group) frame with one column per (sweep, feature).
 
         *per_sweep_columns* is either a list of column names (generic
         ``"Sweep {n:03d} {col}"`` labels) or a dict mapping ``col`` to a label
@@ -475,6 +526,7 @@ class AnalysisResult:
 
         # Sweep label uses the real sweep number when available.
         label_col = "sweep_number" if "sweep_number" in raw.columns else "sweep"
+        keys = keys or ["file"]
 
         rows: Dict[Any, Dict[str, Any]] = {}
         ordered_labels: List[str] = []
@@ -484,7 +536,7 @@ class AnalysisResult:
             if col not in raw.columns:
                 continue
             for _, r in raw.iterrows():
-                file_key = r["file"]
+                file_key = r[keys[0]] if len(keys) == 1 else tuple(r[k] for k in keys)
                 try:
                     n = int(r[label_col])
                 except (TypeError, ValueError, KeyError):
@@ -498,8 +550,7 @@ class AnalysisResult:
         if not rows:
             return pd.DataFrame()
 
-        pivot = pd.DataFrame.from_dict(rows, orient="index")
-        pivot.index.name = "file"
+        pivot = AnalysisResult._keyed_frame(rows, keys)
         # Preserve first-seen (sweep-then-feature) column order.
         pivot = pivot.reindex(columns=[c for c in ordered_labels if c in pivot.columns])
         return pivot

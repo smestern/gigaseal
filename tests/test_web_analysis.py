@@ -332,7 +332,10 @@ def test_preset_cell_summary_and_exports(lab_app):
               "columns": {"Cell Summary": [keep]}},
     )
     assert r.status_code == 200
-    assert r.data.decode().splitlines()[0] == f"filename,{keep}"
+    # filename (and protocol, when known) always identify the recording.
+    header = r.data.decode().splitlines()[0].split(",")
+    assert header[0] == "filename" and header[-1] == keep
+    assert set(header[1:-1]) <= {"protocol"}
 
 
 @pytest.mark.skipif(not DEMO_ABF.is_file(), reason="bundled demo ABF missing")
@@ -384,3 +387,62 @@ def test_preset_applies_per_module_params(lab_app):
         f"/api/jobs/{job['job_id']}/sheets/Summary"
     ).get_json()["rows"]
     assert rows[0]["spike_count"] == 0
+
+
+# ----------------------------------------------------------------------
+# multi-protocol NWB recordings
+# ----------------------------------------------------------------------
+
+
+@pytest.fixture
+def nwb_upload(lab_app, tmp_path):
+    pytest.importorskip("h5py")
+    from tests.test_nwb import write_multiprotocol_nwb
+
+    path = write_multiprotocol_nwb(tmp_path / "source_cell.nwb")
+    client = lab_app.test_client()
+    with open(path, "rb") as fh:
+        r = client.post(
+            "/api/files",
+            data={"files": (fh, "cell.nwb")},
+            content_type="multipart/form-data",
+        )
+    assert r.status_code == 200, r.data
+    return client
+
+
+def test_files_list_nwb_protocols(nwb_upload):
+    files = nwb_upload.get("/api/files").get_json()["files"]
+    assert files[0]["protocols"] == ["Long Pulse", "Short Pulse"]
+
+
+def test_trace_shows_one_protocol(nwb_upload):
+    from tests.test_nwb import N_LONG, N_SHORT
+
+    first = _strict_json(nwb_upload.get("/api/trace/cell.nwb").data)
+    assert first["protocol"] == "Long Pulse"
+    assert first["protocols"] == ["Long Pulse", "Short Pulse"]
+    assert first["sweep_count"] == N_LONG
+
+    short = _strict_json(nwb_upload.get("/api/trace/cell.nwb?protocol=Short Pulse").data)
+    assert short["protocol"] == "Short Pulse"
+    assert short["sweep_count"] == N_SHORT
+
+    assert nwb_upload.get("/api/trace/cell.nwb?protocol=Ramp").status_code == 500
+
+
+def test_nwb_job_rows_per_protocol(nwb_upload):
+    job = _run_job(nwb_upload, {"preset": "passive"})
+    rows = nwb_upload.get(
+        f"/api/jobs/{job['job_id']}/sheets/Cell Summary"
+    ).get_json()["rows"]
+    assert sorted((r["filename"], r["protocol"]) for r in rows) == [
+        ("cell.nwb", "Long Pulse"), ("cell.nwb", "Short Pulse")]
+
+    job = _run_job(nwb_upload, {"module": "rmp", "protocol": "Short Pulse"})
+    summary = job["sheets"][0]
+    assert summary["columns"][:2] == ["filename", "protocol"]
+    rows = nwb_upload.get(
+        f"/api/jobs/{job['job_id']}/sheets/{summary['name']}"
+    ).get_json()["rows"]
+    assert [r["protocol"] for r in rows] == ["Short Pulse"]

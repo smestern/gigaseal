@@ -66,7 +66,8 @@ def normalize_sheet(df: Optional[pd.DataFrame]) -> pd.DataFrame:
             df.insert(0, KEY, names)
     if KEY in df.columns:
         df[KEY] = df[KEY].map(_basename)
-        df = df[[KEY] + [c for c in df.columns if c != KEY]]
+        lead = [KEY] + (["protocol"] if "protocol" in df.columns else [])
+        df = df[lead + [c for c in df.columns if c not in lead]]
     df = df.drop(columns=[c for c in _PATH_COLUMNS if c in df.columns])
     return df.reset_index(drop=True)
 
@@ -106,7 +107,7 @@ def _legacy_spike_sheets(result) -> Sheets:
 
     running = normalize_sheet(result.sheets.get("Running Bin"))
     if not running.empty:
-        id_cols = [c for c in (KEY, "Sweep Number") if c in running.columns]
+        id_cols = [c for c in (KEY, "protocol", "Sweep Number") if c in running.columns]
         for label in running_lab:
             cols = [c for c in running.columns if label in c and c not in id_cols]
             if cols:
@@ -125,10 +126,11 @@ def build_module_sheets(module_name: str, result) -> Sheets:
 
 
 def build_cell_summary(per_module: Iterable[Tuple[str, Sheets]]) -> pd.DataFrame:
-    """Outer-join each module's first (per-file) sheet on ``filename``.
+    """Outer-join each module's first (per-recording) sheet.
 
-    Columns are prefixed ``<module>.`` so features from different modules
-    never collide.
+    Rows are keyed by ``filename`` plus ``protocol`` when present (an NWB
+    file holds one recording per protocol). Feature columns are prefixed
+    ``<module>.`` so features from different modules never collide.
     """
     merged: Optional[pd.DataFrame] = None
     for name, sheets in per_module:
@@ -138,9 +140,17 @@ def build_cell_summary(per_module: Iterable[Tuple[str, Sheets]]) -> pd.DataFrame
         if KEY not in primary.columns:
             continue
         primary = primary.drop(columns=[c for c in _INDEX_COLUMNS if c in primary.columns])
-        primary = primary.drop_duplicates(subset=KEY, keep="first")
-        primary = primary.rename(columns={c: f"{name}.{c}" for c in primary.columns if c != KEY})
-        merged = primary if merged is None else merged.merge(primary, on=KEY, how="outer")
+        own_keys = [c for c in (KEY, "protocol") if c in primary.columns]
+        primary = primary.drop_duplicates(subset=own_keys, keep="first")
+        primary = primary.rename(
+            columns={c: f"{name}.{c}" for c in primary.columns if c not in own_keys})
+        if merged is None:
+            merged = primary
+            continue
+        keys = [c for c in own_keys if c in merged.columns]
+        extra = [c for c in own_keys if c not in keys]
+        primary = primary.rename(columns={c: f"{name}.{c}" for c in extra})
+        merged = merged.merge(primary, on=keys, how="outer")
     return merged if merged is not None else pd.DataFrame()
 
 
@@ -165,11 +175,11 @@ def combine_sheets(per_module: List[Tuple[str, Sheets]]) -> Sheets:
 
 
 def select_columns(df: pd.DataFrame, columns: Optional[Sequence[str]]) -> pd.DataFrame:
-    """Keep ``filename`` plus *columns* (in sheet order). ``None`` → all."""
+    """Keep ``filename`` / ``protocol`` plus *columns* (in sheet order). ``None`` → all."""
     if columns is None:
         return df
-    wanted = set(columns)
-    keep = [c for c in df.columns if c == KEY or c in wanted]
+    wanted = set(columns) | {KEY, "protocol"}
+    keep = [c for c in df.columns if c in wanted]
     return df[keep]
 
 

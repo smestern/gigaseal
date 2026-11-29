@@ -1,9 +1,10 @@
 """
 Batch runner for analysis modules.
 
-Provides :func:`run_batch` to process a folder (or list) of ABF files
+Provides :func:`run_batch` to process a folder (or list) of ABF / NWB files
 through any registered analysis module, with optional protocol filtering
-and multiprocessing.
+and multiprocessing. NWB files can hold several protocols; each one is
+analysed as its own recording.
 """
 
 import os
@@ -34,20 +35,28 @@ def run_batch(
     **kwargs,
 ) -> AnalysisResult:
     """
-    Run *module* over every ABF file in *files_or_folder*.
+    Run *module* over every ABF / NWB file in *files_or_folder*.
+
+    An ABF file holds one protocol. An NWB file can hold several (e.g. a
+    long-pulse and a short-pulse family): each protocol is analysed as its
+    own recording, so the combined result holds one ``AnalysisResult`` per
+    (file, protocol), raw rows carry a ``protocol`` column and the Summary
+    sheet has one row per (file, protocol). Each NWB file is read once.
 
     Parameters
     ----------
     module : AnalysisBase
         The analysis module to run.
     files_or_folder : str or list[str]
-        A folder path (will be globbed for ``*.abf`` recursively),
-        or an explicit list of file paths.
+        A folder path (searched recursively for ``*.abf`` and ``*.nwb``),
+        a glob pattern, or an explicit list of file paths.
     protocol_filter : str, optional
-        Only process files whose ``cellData.protocol`` contains this
-        substring (case-insensitive).
+        Only analyse protocols whose name contains this substring
+        (case-insensitive): whole ABF files, and the matching protocols
+        inside NWB files.  ``None`` → every protocol of every file.
     selected_sweeps : list[int], optional
-        Restrict to these sweep indices.  ``None`` → all sweeps.
+        Restrict to these sweep indices (within each protocol).
+        ``None`` → all sweeps.
     n_jobs : int
         Number of parallel workers.  ``1`` → sequential (default).
     progress_callback : callable, optional
@@ -58,23 +67,10 @@ def run_batch(
     -------
     AnalysisResult
         A combined result whose ``.to_dataframe()`` contains rows from
-        every processed file.
+        every processed recording.
     """
     # --- resolve file list ------------------------------------------------
-    if isinstance(files_or_folder, str):
-        if os.path.isdir(files_or_folder):
-            filelist = sorted(
-                glob.glob(os.path.join(files_or_folder, "**/*.abf"),
-                           recursive=True)
-            )
-        else:
-            filelist = sorted(glob.glob(files_or_folder))
-    elif isinstance(files_or_folder, list):
-        filelist = list(files_or_folder)
-    else:
-        raise TypeError(
-            f"files_or_folder must be str or list, got {type(files_or_folder)}"
-        )
+    filelist = find_data_files(files_or_folder)
 
     if not filelist:
         return AnalysisResult(
@@ -85,13 +81,12 @@ def run_batch(
     logger.info(f"Batch run: {len(filelist)} files with module '{module.name}'")
 
     # --- optional protocol filter -----------------------------------------
+    # ABF files are filtered here from their header; NWB files are filtered
+    # per protocol by the worker, which has to open them anyway.
     if protocol_filter:
         filelist = _filter_by_protocol(filelist, protocol_filter)
         if not filelist:
-            return AnalysisResult(
-                name=module.name, file_path="none", success=False,
-                errors=[f"No files matched protocol filter '{protocol_filter}'"]
-            )
+            return _no_match(module, protocol_filter)
         logger.info(f"After protocol filter: {len(filelist)} files")
 
     # --- run analysis -----------------------------------------------------
@@ -103,12 +98,13 @@ def run_batch(
         # that import heavy GUI deps this may need adjusting.
         with ProcessPoolExecutor(max_workers=n_jobs) as pool:
             futures = {
-                pool.submit(_run_one, module, f, selected_sweeps, kwargs): f
+                pool.submit(_run_file, module, f, protocol_filter,
+                            selected_sweeps, kwargs): f
                 for f in filelist
             }
             for i, future in enumerate(futures):
                 try:
-                    results.append(future.result())
+                    results.extend(future.result())
                 except Exception as exc:
                     fp = futures[future]
                     logger.error(f"Failed on {fp}: {exc}")
@@ -122,9 +118,8 @@ def run_batch(
         # Sequential execution
         for i, filepath in enumerate(filelist):
             try:
-                res = module.run(file=filepath, selected_sweeps=selected_sweeps,
-                                 **kwargs)
-                results.append(res)
+                results.extend(_run_file(module, filepath, protocol_filter,
+                                         selected_sweeps, kwargs))
             except Exception as exc:
                 logger.error(f"Failed on {filepath}: {exc}")
                 results.append(AnalysisResult(
@@ -134,13 +129,50 @@ def run_batch(
             if progress_callback is not None:
                 progress_callback(i + 1, len(filelist))
 
+    if not results:
+        # only NWB files were left and none held a matching protocol
+        return _no_match(module, protocol_filter)
+
     # --- combine results --------------------------------------------------
     combined = AnalysisResult.concatenate(results)
     logger.info(
         f"Batch complete: {sum(r.success for r in results)}/{len(results)} "
-        f"files succeeded"
+        f"recordings succeeded"
     )
     return combined
+
+
+DATA_EXTENSIONS = (".abf", ".nwb")
+
+
+def find_data_files(files_or_folder: Union[str, List[str]]) -> List[str]:
+    """
+    Resolve *files_or_folder* to a sorted list of data files.
+
+    A folder is searched recursively for ``*.abf`` and ``*.nwb``; any other
+    string is treated as a glob pattern; a list is returned as given.
+    """
+    if isinstance(files_or_folder, str):
+        if os.path.isdir(files_or_folder):
+            found = set()
+            for ext in DATA_EXTENSIONS:
+                found.update(glob.glob(os.path.join(files_or_folder, f"**/*{ext}"),
+                                       recursive=True))
+            return sorted(found)
+        return sorted(glob.glob(files_or_folder))
+    if isinstance(files_or_folder, list):
+        return list(files_or_folder)
+    raise TypeError(
+        f"files_or_folder must be str or list, got {type(files_or_folder)}"
+    )
+
+
+def match_protocols(protocols: List[str], protocol_filter: Optional[str]) -> List[str]:
+    """Protocols whose name contains *protocol_filter* (case-insensitive); all if no filter."""
+    if not protocol_filter:
+        return list(protocols)
+    needle = protocol_filter.lower()
+    return [p for p in protocols if needle in p.lower()]
 
 
 # ======================================================================
@@ -205,22 +237,64 @@ def save_results(
 # Internal helpers
 # ======================================================================
 
-def _run_one(module, filepath, selected_sweeps, extra_kwargs):
-    """Wrapper for ProcessPoolExecutor (must be top-level for pickling)."""
-    return module.run(file=filepath, selected_sweeps=selected_sweeps,
-                      **extra_kwargs)
+def _is_nwb(filepath) -> bool:
+    return str(filepath).lower().endswith(".nwb")
+
+
+def _no_match(module, protocol_filter):
+    return AnalysisResult(
+        name=module.name, file_path="none", success=False,
+        errors=[f"No files matched protocol filter '{protocol_filter}'"]
+    )
+
+
+def _run_file(module, filepath, protocol_filter, selected_sweeps, extra_kwargs):
+    """
+    Analyse one file; top-level so ProcessPoolExecutor can pickle it.
+
+    Returns a list of results: one for an ABF file, one per protocol
+    matching *protocol_filter* for an NWB file (loaded once, then each
+    protocol is selected in turn), so a failure in one protocol does not
+    lose the others.
+    """
+    if not _is_nwb(filepath):
+        return [module.run(file=filepath, selected_sweeps=selected_sweeps,
+                           **extra_kwargs)]
+
+    from ...dataset import cellData
+    from ...loadFile import ALL_PROTOCOLS
+
+    data = cellData(filepath, protocol=ALL_PROTOCOLS)
+    results = []
+    for protocol in match_protocols(data.protocols, protocol_filter):
+        try:
+            data.setProtocol(protocol)
+            results.append(module.run(celldata=data, selected_sweeps=selected_sweeps,
+                                      **extra_kwargs))
+        except Exception as exc:
+            logger.error(f"Failed on {filepath} [{protocol}]: {exc}")
+            results.append(AnalysisResult(
+                name=module.name, file_path=data.filePath, success=False,
+                errors=[f"{protocol}: {exc}"], metadata={"protocol": protocol}
+            ))
+    return results
 
 
 def _filter_by_protocol(filelist, protocol_filter):
-    """Keep only files whose protocol matches the filter substring."""
-    from ...dataset import cellData
+    """Keep ABF files whose protocol matches the filter substring.
+
+    NWB files are kept: they can hold several protocols and are filtered
+    per protocol by :func:`_run_file`.
+    """
+    from ...loadFile import list_protocols
 
     filtered = []
-    pf_lower = protocol_filter.lower()
     for fp in filelist:
+        if _is_nwb(fp):
+            filtered.append(fp)
+            continue
         try:
-            data = cellData(fp, loadData=False)
-            if pf_lower in data.protocol.lower():
+            if match_protocols(list_protocols(fp), protocol_filter):
                 filtered.append(fp)
         except Exception:
             logger.debug(f"Could not load {fp} for protocol check, skipping")

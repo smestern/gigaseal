@@ -25,7 +25,7 @@ from .jobs import Job, JobManager, JobRejected
 from .json_provider import SafeJSONProvider
 from .presets import get_preset, list_presets
 from .session import QuotaError, SessionStore
-from .traces import load_trace_payload
+from .traces import load_trace_payload, recording_protocols
 
 logger = logging.getLogger(__name__)
 
@@ -162,6 +162,11 @@ def _register_error_handlers(app: Flask) -> None:
 # ----------------------------------------------------------------------
 # Routes
 # ----------------------------------------------------------------------
+
+
+def _file_dicts(entries) -> list:
+    """File entries for the UI, each with the protocols it holds."""
+    return [{**f.to_dict(), "protocols": recording_protocols(str(f.path))} for f in entries]
 
 
 def _current_sid(sessions: SessionStore) -> str:
@@ -317,7 +322,7 @@ def _register_routes(
         return jsonify(
             {
                 "session_id": sid,
-                "files": [f.to_dict() for f in sessions.list_files(sid)],
+                "files": _file_dicts(sessions.list_files(sid)),
                 "quota": sessions.quota_status(sid),
             }
         )
@@ -335,11 +340,11 @@ def _register_routes(
             if not storage or not storage.filename:
                 continue
             entry = sessions.add_upload(sid, storage.filename, storage.stream)
-            added.append(entry.to_dict())
+            added.append(entry)
         return jsonify(
             {
-                "added": added,
-                "files": [f.to_dict() for f in sessions.list_files(sid)],
+                "added": _file_dicts(added),
+                "files": _file_dicts(sessions.list_files(sid)),
                 "quota": sessions.quota_status(sid),
             }
         )
@@ -361,20 +366,21 @@ def _register_routes(
         added = sessions.copy_demo(sid)
         return jsonify(
             {
-                "added": [f.to_dict() for f in added],
-                "files": [f.to_dict() for f in sessions.list_files(sid)],
+                "added": _file_dicts(added),
+                "files": _file_dicts(sessions.list_files(sid)),
                 "quota": sessions.quota_status(sid),
             }
         )
 
     @app.get("/api/trace/<path:name>")
     def api_trace(name: str):
+        """Sweeps of one recording; ``?protocol=`` picks the NWB protocol."""
         sid = _current_sid(sessions)
         path = sessions.file_path(sid, name)
         if path is None:
             abort(404, description="file not found")
         try:
-            payload = load_trace_payload(str(path))
+            payload = load_trace_payload(str(path), protocol=request.args.get("protocol") or None)
         except Exception as exc:  # noqa: BLE001
             logger.exception("trace load failed for %s", path)
             return jsonify({"error": f"trace load failed: {exc}"}), 500
@@ -449,6 +455,10 @@ def _register_routes(
             except (TypeError, ValueError):
                 return jsonify({"error": "selected_sweeps must be ints"}), 400
 
+        protocol = body.get("protocol") or None
+        if protocol is not None and not isinstance(protocol, str):
+            return jsonify({"error": "'protocol' must be a string"}), 400
+
         job = jobs.submit(
             session_id=sid,
             modules=module_names,
@@ -456,6 +466,7 @@ def _register_routes(
             params=params,
             selected_sweeps=selected_sweeps,
             preset=preset_id or None,
+            protocol=protocol,
         )
         return jsonify(job.to_dict()), 202
 

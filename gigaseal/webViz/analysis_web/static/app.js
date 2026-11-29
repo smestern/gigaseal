@@ -33,6 +33,7 @@ const state = {
   mode: null,          // preset id or CUSTOM
   module: null,        // selected module (custom mode)
   currentFile: null,
+  currentProtocol: null, // set when the file holds several protocols
   currentTrace: null,
   selectedSweeps: new Set(),
   job: null,
@@ -61,26 +62,50 @@ function renderFileList(body) {
   const list = $("#file-list");
   list.innerHTML = "";
   for (const f of body.files) {
+    const protocols = f.protocols || [];
     const li = document.createElement("li");
     li.dataset.name = f.name;
-    li.innerHTML = `<span class="fname" title="${esc(f.name)}">${esc(f.name)}</span>
-      <span>
-        <span class="size">${f.size_mb} MB</span>
-        <button class="del" title="remove">×</button>
-      </span>`;
-    if (state.currentFile === f.name) li.classList.add("active");
-    li.addEventListener("click", (ev) => {
+    const sub = protocols.length === 1
+      ? `<span class="proto-label" title="protocol">${esc(protocols[0])}</span>` : "";
+    li.innerHTML = `<div class="file-row">
+        <span class="fname" title="${esc(f.name)}">${esc(f.name)}</span>
+        <span>
+          <span class="size">${f.size_mb} MB</span>
+          <button class="del" title="remove">×</button>
+        </span>
+      </div>${sub}`;
+    li.querySelector(".file-row").addEventListener("click", (ev) => {
       if (ev.target.classList.contains("del")) return;
-      selectFile(f.name);
+      selectFile(f.name, protocols.length > 1 ? protocols[0] : null);
     });
+    // NWB files can hold several protocols: one selectable recording each.
+    if (protocols.length > 1) {
+      const ul = document.createElement("ul");
+      ul.className = "protocol-list";
+      for (const p of protocols) {
+        const pli = document.createElement("li");
+        pli.dataset.name = f.name;
+        pli.dataset.protocol = p;
+        pli.textContent = p;
+        pli.title = `${f.name} [${p}]`;
+        pli.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          selectFile(f.name, p);
+        });
+        ul.appendChild(pli);
+      }
+      li.appendChild(ul);
+    }
     li.querySelector(".del").addEventListener("click", async (ev) => {
       ev.stopPropagation();
       try {
         await api(`/api/files/${encodeURIComponent(f.name)}`, { method: "DELETE" });
         if (state.currentFile === f.name) {
           state.currentFile = null;
+          state.currentProtocol = null;
           state.currentTrace = null;
           $("#sweep-picker").innerHTML = "";
+          $("#trace-title").textContent = "";
           renderPlot();
         }
         await refreshFiles();
@@ -92,10 +117,38 @@ function renderFileList(body) {
     list.innerHTML = `<li class="empty muted">No files yet — upload ABF / NWB${
       state.config.has_demo ? " or load the demo data" : ""}.</li>`;
   }
+  highlightRecording();
+  renderProtocolFilter();
   renderQuota(body.quota);
   updateRunButtons();
 }
 
+function highlightRecording() {
+  document.querySelectorAll("#file-list > li").forEach((li) => {
+    const isFile = li.dataset.name === state.currentFile;
+    const multi = Boolean(li.querySelector(".protocol-list"));
+    li.classList.toggle("active", isFile && !multi);
+    li.classList.toggle("open", isFile && multi);
+  });
+  document.querySelectorAll("#file-list .protocol-list li").forEach((li) =>
+    li.classList.toggle("active",
+      li.dataset.name === state.currentFile && li.dataset.protocol === state.currentProtocol));
+}
+
+// Every protocol across the loaded files → filter for "run all files".
+function renderProtocolFilter() {
+  const all = [];
+  for (const f of state.files) {
+    for (const p of f.protocols || []) if (!all.includes(p)) all.push(p);
+  }
+  const row = $("#protocol-row");
+  const sel = $("#protocol-filter");
+  const prev = sel.value;
+  sel.innerHTML = `<option value="">all protocols (${all.length})</option>` +
+    all.map((p) => `<option value="${esc(p)}">${esc(p)} only</option>`).join("");
+  sel.value = all.includes(prev) ? prev : "";
+  row.hidden = all.length < 2;
+}
 function renderQuota(q) {
   const el = $("#quota");
   if (!q || q.files_max == null) {
@@ -116,7 +169,7 @@ $("#file-input")?.addEventListener("change", async (ev) => {
   try {
     await api("/api/files", { method: "POST", body: form });
     await refreshFiles();
-    if (!state.currentFile && state.files.length) selectFile(state.files[0].name);
+    if (!state.currentFile && state.files.length) selectFirstRecording();
   } catch (e) {
     alert(e.message);
   } finally {
@@ -128,22 +181,44 @@ $("#demo-btn")?.addEventListener("click", async () => {
   try {
     await api("/api/files/demo", { method: "POST" });
     await refreshFiles();
-    if (!state.currentFile && state.files.length) selectFile(state.files[0].name);
+    if (!state.currentFile && state.files.length) selectFirstRecording();
   } catch (e) { alert(e.message); }
 });
 
 // ---------------------------------------------------------------- trace
-async function selectFile(name) {
+function fileEntry(name) {
+  return state.files.find((f) => f.name === name);
+}
+
+function selectFirstRecording() {
+  const f = state.files[0];
+  const protocols = f.protocols || [];
+  selectFile(f.name, protocols.length > 1 ? protocols[0] : null);
+}
+
+// A recording is a (file, protocol) pair; protocol is null for files that
+// hold a single protocol.
+async function selectFile(name, protocol = null) {
   state.currentFile = name;
+  state.currentProtocol = protocol;
   state.currentTrace = null;
   state.spikes = null;
-  document.querySelectorAll("#file-list li").forEach((li) =>
-    li.classList.toggle("active", li.dataset.name === name));
-  $("#plot").innerHTML = `<p class="muted plot-msg">loading ${esc(name)}…</p>`;
+  highlightRecording();
+  const label = protocol ? `${name} [${protocol}]` : name;
+  $("#trace-title").textContent = `· ${label}`;
+  // Purge first: overwriting the div's HTML leaves Plotly's internal state
+  // behind, and Plotly.react would then skip redrawing the new traces.
+  if (typeof Plotly !== "undefined") Plotly.purge($("#plot"));
+  $("#plot").innerHTML = `<p class="muted plot-msg">loading ${esc(label)}…</p>`;
+  const same = () => state.currentFile === name && state.currentProtocol === protocol;
   try {
-    const payload = await api(`/api/trace/${encodeURIComponent(name)}`);
-    if (state.currentFile !== name) return;  // user clicked another file meanwhile
+    const q = protocol ? `?protocol=${encodeURIComponent(protocol)}` : "";
+    const payload = await api(`/api/trace/${encodeURIComponent(name)}${q}`);
+    if (!same()) return;  // user clicked another recording meanwhile
     state.currentTrace = payload;
+    if (!protocol && payload.protocol) {
+      $("#trace-title").textContent = `· ${name} [${payload.protocol}]`;
+    }
     state.selectedSweeps = new Set(
       payload.sweeps.slice(0, Math.min(10, payload.sweep_count)).map((s) => s.index)
     );
@@ -152,14 +227,13 @@ async function selectFile(name) {
     renderPlot();
     loadSpikeOverlay();
   } catch (e) {
-    if (state.currentFile !== name) return;
+    if (!same()) return;
     if (typeof Plotly !== "undefined") Plotly.purge($("#plot"));
-    $("#plot").innerHTML = `<p class="error plot-msg">Could not plot ${esc(name)}: ${esc(e.message)}</p>`;
+    $("#plot").innerHTML = `<p class="error plot-msg">Could not plot ${esc(label)}: ${esc(e.message)}</p>`;
     $("#sweep-picker").innerHTML = "";
   }
   updateRunButtons();
 }
-
 function renderSweepPicker() {
   const el = $("#sweep-picker");
   el.innerHTML = "";
@@ -218,7 +292,8 @@ function renderPlot() {
         yaxis: "y2", line: { width: 1, dash: "dot" },
       });
     }
-    const sp = showSpikes && state.spikes?.file === state.currentFile
+    const sp = showSpikes && state.spikes?.file === state.currentFile &&
+      state.spikes?.protocol === state.currentTrace.protocol
       ? state.spikes.bySweep[sw.index] : null;
     if (sp && sp.t.length) {
       traces.push({
@@ -248,17 +323,21 @@ const asList = (v) => (Array.isArray(v) ? v : v == null ? [] : [v]);
 async function loadSpikeOverlay() {
   const job = state.job;
   const file = state.currentFile;
-  if (!job || job.status !== "done" || !file) return;
+  const trace = state.currentTrace;
+  if (!job || job.status !== "done" || !file || !trace) return;
   const sheet = (job.sheets || []).find((s) =>
     s.columns.includes("peak_t") && s.columns.includes("peak_v") &&
     s.columns.includes("sweep_number"));
   if (!sheet) return;
+  // Sweep numbers restart within each protocol, so match it too.
+  const protocol = trace.protocol;
   try {
     const data = await api(
       `/api/jobs/${job.job_id}/sheets/${encodeURIComponent(sheet.name)}` +
       `?filename=${encodeURIComponent(file)}`);
     const bySweep = {};
     for (const r of data.rows) {
+      if (r.protocol != null && protocol && r.protocol !== protocol) continue;
       const t = asList(r.peak_t), v = asList(r.peak_v);
       const pts = { t: [], v: [] };
       for (let i = 0; i < Math.min(t.length, v.length); i++) {
@@ -266,8 +345,8 @@ async function loadSpikeOverlay() {
       }
       bySweep[r.sweep_number] = pts;
     }
-    if (state.currentFile !== file) return;
-    state.spikes = { file, bySweep };
+    if (state.currentTrace !== trace) return;
+    state.spikes = { file, protocol, bySweep };
     renderPlot();
   } catch (e) {
     console.warn("spike overlay unavailable:", e.message);
@@ -450,17 +529,19 @@ function updateRunButtons() {
 }
 
 $("#run-current-btn")?.addEventListener("click", () => {
-  if (state.currentFile) submitJob([state.currentFile]);
+  // Only narrow by protocol when the file holds several of them.
+  if (state.currentFile) submitJob([state.currentFile], state.currentProtocol);
 });
 $("#run-batch-btn")?.addEventListener("click", () => {
-  submitJob(state.files.map((f) => f.name));
+  submitJob(state.files.map((f) => f.name), $("#protocol-filter").value || null);
 });
 
-async function submitJob(files) {
+async function submitJob(files, protocol = null) {
   const params = collectParams();
   const payload = state.mode === CUSTOM
     ? { module: state.module.name, params: params[state.module.name] || {}, files }
     : { preset: state.mode, params, files };
+  if (protocol) payload.protocol = protocol;
   setJobStatus("queued…", "");
   try {
     const job = await api("/api/jobs", {

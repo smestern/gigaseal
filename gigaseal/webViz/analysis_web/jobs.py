@@ -43,6 +43,9 @@ class Job:
     params: Dict[str, Dict[str, Any]]  # {module_name: {param: value}}
     selected_sweeps: Optional[List[int]]
     preset: Optional[str] = None
+    # Protocol filter passed to run_batch (case-insensitive substring, as in
+    # the desktop app). None → every protocol of every file.
+    protocol: Optional[str] = None
     status: str = "queued"  # queued | running | done | error
     progress: float = 0.0  # 0.0–1.0
     completed: int = 0
@@ -72,6 +75,7 @@ class Job:
             "job_id": self.job_id,
             "module": self.label,
             "preset": self.preset,
+            "protocol": self.protocol,
             "modules": self.modules,
             "current_module": self.current_module,
             "status": self.status,
@@ -119,6 +123,7 @@ class JobManager:
         params: Optional[Dict[str, Dict[str, Any]]] = None,
         selected_sweeps: Optional[List[int]] = None,
         preset: Optional[str] = None,
+        protocol: Optional[str] = None,
     ) -> Job:
         self.prune()
         with self._lock:
@@ -139,6 +144,7 @@ class JobManager:
                 params=dict(params or {}),
                 selected_sweeps=selected_sweeps,
                 preset=preset,
+                protocol=protocol,
                 total=len(file_paths) * len(modules),
             )
             self._jobs[job.job_id] = job
@@ -220,6 +226,7 @@ class JobManager:
                     result = run_batch(
                         module,
                         job.file_paths,
+                        protocol_filter=job.protocol,
                         selected_sweeps=job.selected_sweeps,
                         n_jobs=1,
                         progress_callback=on_progress,

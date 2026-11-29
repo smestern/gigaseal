@@ -68,15 +68,19 @@
         <button id="reset-params" type="button" class="mini" title="restore default values">reset</button>
       </div>
       <div id="param-form" class="param-form"></div>
+      <div id="protocol-row" class="protocol-row" hidden>
+        <label for="protocol-filter">protocols for “run all files”</label>
+        <select id="protocol-filter"></select>
+      </div>
       <div class="run-row">
-        <button id="run-current-btn" type="button" disabled>run current file</button>
+        <button id="run-current-btn" type="button" disabled title="the recording shown in the trace view">run current recording</button>
         <button id="run-batch-btn" type="button" disabled>run all files</button>
       </div>
       <div id="job-status" class="job-status"></div>
     </section>
 
     <section id="plot-panel" class="panel plot-panel">
-      <h2>traces</h2>
+      <h2>traces <span id="trace-title" class="trace-title"></span></h2>
       <div class="plot-controls">
         <label><input type="checkbox" id="show-command" /> show command</label>
         <label><input type="checkbox" id="show-spikes" checked /> overlay spikes</label>

@@ -183,3 +183,93 @@ def test_results_panel_set_sheets_tabs(qapp):
     finally:
         panel.deleteLater()
 
+
+
+# ---------------------------------------------------------------------------
+# Multi-protocol NWB files: one list row per (file, protocol) recording
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def nwb_folder(tmp_path):
+    """cell.nwb (Long + Short Pulse) plus the demo ABF when available."""
+    import shutil
+    from tests.test_nwb import write_multiprotocol_nwb
+
+    write_multiprotocol_nwb(tmp_path / "cell.nwb")
+    if HAS_DEMO:
+        shutil.copy(DEMO_ABF, tmp_path / "demo.abf")
+    return tmp_path
+
+
+@pytest.fixture
+def file_panel(qapp, nwb_folder):
+    from gigaseal.gui.panels.file_panel import FilePanel
+
+    panel = FilePanel()
+    panel._current_folder = str(nwb_folder)
+    panel._scan_folder(str(nwb_folder))
+    yield panel
+    panel.deleteLater()
+
+
+def _list_texts(panel):
+    return [panel._file_list.item(i).text() for i in range(panel._file_list.count())]
+
+
+def test_file_panel_lists_each_nwb_protocol(file_panel):
+    expected = ["cell.nwb [Long Pulse]", "cell.nwb [Short Pulse]"] + (["demo.abf"] if HAS_DEMO else [])
+    assert _list_texts(file_panel) == expected
+    combo = [file_panel._combo_protocol.itemText(i) for i in range(file_panel._combo_protocol.count())]
+    assert combo == ["[No Filter]"] + sorted(["Long Pulse", "Short Pulse"] + (["IC1"] if HAS_DEMO else []))
+    assert file_panel.get_protocol_filter() is None
+
+
+def test_file_panel_protocol_filter(file_panel):
+    file_panel._combo_protocol.setCurrentText("Short Pulse")
+    assert _list_texts(file_panel) == ["cell.nwb [Short Pulse]"]
+    assert file_panel.get_protocol_filter() == "Short Pulse"
+    file_panel._combo_protocol.setCurrentText("[No Filter]")
+    assert len(_list_texts(file_panel)) == (3 if HAS_DEMO else 2)
+
+
+def test_file_panel_click_emits_protocol(file_panel, nwb_folder):
+    got = []
+    file_panel.file_selected.connect(lambda *args: got.append(args))
+    file_panel._file_list.setCurrentRow(1)
+    assert got == [("cell.nwb [Short Pulse]", str(nwb_folder / "cell.nwb"), "Short Pulse")]
+    assert file_panel.get_current_recording().protocol == "Short Pulse"
+
+
+def test_file_panel_highlight_recording(file_panel):
+    file_panel.highlight_file("cell.nwb", "Short Pulse")
+    assert file_panel._file_list.currentRow() == 1
+    file_panel.highlight_file("cell.nwb", "Long Pulse")
+    assert file_panel._file_list.currentRow() == 0
+
+
+def test_main_window_loads_selected_protocol(main_window, nwb_folder):
+    from tests.test_nwb import N_SHORT, SHORT
+
+    path = str(nwb_folder / "cell.nwb")
+    main_window._on_file_selected("cell.nwb [Short Pulse]", path, "Short Pulse")
+    cd = main_window._controller.celldata
+    assert cd.protocol == "Short Pulse"
+    assert cd.sweepCount == N_SHORT and len(cd.sweepX) == SHORT["n"]
+    assert main_window._file_panel.get_selected_sweeps() == list(range(N_SHORT))
+
+
+def test_controller_load_file_protocol(main_window, nwb_folder):
+    cd = main_window._controller.load_file(str(nwb_folder / "cell.nwb"), protocol="Long Pulse")
+    assert cd.protocol == "Long Pulse"
+    cd = main_window._controller.load_file(str(nwb_folder / "cell.nwb"))  # default: first protocol
+    assert cd.protocol == "Long Pulse" and cd.protocols == ["Long Pulse", "Short Pulse"]
+
+
+def test_results_row_maps_to_recording(qapp):
+    from gigaseal.gui.panels.results_panel import ResultsPanel
+
+    framework = pd.DataFrame({"file": ["C:/data/cell.nwb"], "protocol": ["Short Pulse"], "n_sweeps": [4]})
+    assert ResultsPanel.row_recording(framework.iloc[0], framework.columns) == ("cell.nwb", "Short Pulse")
+    legacy = pd.DataFrame({"filename": ["2021_09_23_0037"]})
+    assert ResultsPanel.row_recording(legacy.iloc[0], legacy.columns) == ("2021_09_23_0037.abf", "")
+    assert ResultsPanel.row_recording(pd.Series({"x": 1}), ["x"]) is None

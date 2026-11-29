@@ -194,15 +194,16 @@ class MainWindow(QMainWindow):
     # Slots
     # ==================================================================
 
-    def _on_file_selected(self, name: str, path: str):
-        """Load the selected ABF file, update sweep selector, and plot."""
+    def _on_file_selected(self, name: str, path: str, protocol: str = ""):
+        """Load the selected recording (one protocol of the file), update sweep selector, and plot."""
         self._status.showMessage(f"Loading {name}…")
         try:
-            cd = self._controller.load_file(path)
+            cd = self._controller.load_file(path, protocol=protocol or None)
             self._file_panel.update_sweep_selector(cd.sweepCount)
             sweeps = self._file_panel.get_selected_sweeps()
             self._plot_file(cd, sweeps)
-            self._status.showMessage(f"Loaded {name}  —  {cd.sweepCount} sweeps")
+            proto = f"  —  {cd.protocol}" if cd.protocol else ""
+            self._status.showMessage(f"Loaded {name}{proto}  —  {cd.sweepCount} sweeps")
             # Auto-run individual analysis with current params
             self._on_run_individual()
         except Exception as exc:
@@ -236,7 +237,8 @@ class MainWindow(QMainWindow):
         params = self._analysis_panel.get_params()
         n_jobs = mp.cpu_count() if self._analysis_panel.is_parallel() else 1
         tag = self._analysis_panel.get_output_tag()
-        proto = self._file_panel._combo_protocol.currentText()
+        # None -> every protocol of every file (each NWB protocol analysed separately)
+        proto = self._file_panel.get_protocol_filter()
 
         self._status.showMessage(f"Batch running {module_name}…")
         self._controller.run_batch(

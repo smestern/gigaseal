@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
 
-def load_trace_payload(file_path: str, max_points_per_sweep: int = 4000) -> Dict[str, Any]:
-    """Load an ABF/NWB file and return a JSON-ready trace payload.
+def load_trace_payload(
+    file_path: str,
+    protocol: Optional[str] = None,
+    max_points_per_sweep: int = 4000,
+) -> Dict[str, Any]:
+    """Load one recording of an ABF/NWB file and return a JSON-ready trace payload.
+
+    NWB files can hold several protocols; only the sweeps of *protocol* are
+    returned (default: the first protocol recorded). ABF files hold one
+    protocol and ignore the argument. ``"protocols"`` lists every protocol in
+    the file so the UI can offer the others.
 
     Each sweep is downsampled to at most ``max_points_per_sweep`` points so
     payloads stay small enough for Plotly to render comfortably.
@@ -22,18 +32,28 @@ def load_trace_payload(file_path: str, max_points_per_sweep: int = 4000) -> Dict
     Returns
     -------
     dict
-        ``{ "file": <basename>, "protocol": <str>, "sweep_count": <int>,
-            "time": [...], "sweeps": [{"index": i, "voltage": [...],
-            "command": [...], ["time": [...]]}, ...] }``
+        ``{ "file": <basename>, "protocol": <str>, "protocols": [...],
+            "sweep_count": <int>, "time": [...], "sweeps": [{"index": i,
+            "voltage": [...], "command": [...], ["time": [...]]}, ...] }``
     """
 
-    from gigaseal.loadFile import loadFile  # local import keeps app boot light
+    from gigaseal.loadFile import ALL_PROTOCOLS, loadFile  # local import keeps app boot light
 
     p = Path(file_path)
     if not p.is_file():
         raise FileNotFoundError(str(p))
 
-    x, y, c = loadFile(str(p))[:3]
+    protocols = recording_protocols(str(p))
+    is_nwb = p.suffix.lower() == ".nwb"
+    if is_nwb:
+        if protocol is None:
+            protocol = protocols[0] if protocols else None
+        elif protocols and protocol.casefold() not in {q.casefold() for q in protocols}:
+            raise ValueError(f"protocol {protocol!r} not in file; available: {protocols}")
+    else:
+        protocol = protocols[0] if protocols else None
+
+    x, y, c = loadFile(str(p), protocol=(protocol if is_nwb and protocol else ALL_PROTOCOLS))[:3]
     xs, ys, cs = _as_sweep_list(x), _as_sweep_list(y), _as_sweep_list(c)
     n_sweeps = len(ys)
     if n_sweeps == 0:
@@ -56,11 +76,10 @@ def load_trace_payload(file_path: str, max_points_per_sweep: int = 4000) -> Dict
             entry["time"] = _clean(xs[i][::stride])
         sweeps.append(entry)
 
-    protocol = _peek_protocol(file_path)
-
     return {
         "file": p.name,
         "protocol": protocol,
+        "protocols": protocols,
         "sweep_count": int(n_sweeps),
         "samples_original": int(n_samples),
         "samples_returned": len(time_axis),
@@ -89,15 +108,17 @@ def _clean(values: np.ndarray) -> list:
     return np.where(np.isfinite(v), v, None).tolist()
 
 
-def _peek_protocol(file_path: str) -> Optional[str]:
-    """Best-effort protocol name lookup; returns None on any failure."""
+@lru_cache(maxsize=256)
+def _cached_protocols(file_path: str, mtime: float, size: int) -> Tuple[str, ...]:
+    from gigaseal.loadFile import list_protocols
 
+    return tuple(list_protocols(file_path))
+
+
+def recording_protocols(file_path: str) -> List[str]:
+    """Protocols recorded in a file (header only, cached); ``[]`` if unreadable."""
     try:
-        import pyabf  # type: ignore
-
-        if file_path.lower().endswith(".abf"):
-            abf = pyabf.ABF(file_path, loadData=False)
-            return getattr(abf, "protocol", None)
-    except Exception:  # noqa: BLE001
-        return None
-    return None
+        st = Path(file_path).stat()
+        return list(_cached_protocols(str(file_path), st.st_mtime, st.st_size))
+    except Exception:  # noqa: BLE001 — a broken upload must not break the file list
+        return []

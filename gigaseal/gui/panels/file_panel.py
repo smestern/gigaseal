@@ -1,13 +1,15 @@
 """
-FilePanel — dock widget contents for browsing ABF files.
+FilePanel — dock widget contents for browsing ABF / NWB files.
 
 Provides a folder selector, protocol filter combo, file list, and a
 SweepSelector that appears once a file is selected.
+
+The list holds *recordings*: an ABF file is one recording, an NWB file with
+several protocols is listed once per protocol (``cell.nwb [Long Pulse]``).
 """
 
 from __future__ import annotations
 
-import glob
 import os
 from typing import Optional
 
@@ -28,20 +30,24 @@ from PySide6.QtWidgets import (
     QGroupBox,
 )
 
+from ..recordings import Recording, find_files, recordings_for_file
 from ..widgets.sweep_selector import SweepSelector
+
+NO_FILTER = "[No Filter]"
 
 
 class FilePanel(QWidget):
     """
-    File browser panel: folder selection → protocol filter → ABF list →
+    File browser panel: folder selection → protocol filter → recording list →
     sweep selector.
 
     Signals
     -------
     folder_opened(str)
         Emitted when a folder is successfully opened.
-    file_selected(str, str)
-        ``(display_name, full_path)`` when a file is clicked.
+    file_selected(str, str, str)
+        ``(display_name, full_path, protocol)`` when a recording is clicked.
+        ``protocol`` is the one to load ("" if unknown).
     sweeps_changed(list)
         Forwarded from the embedded SweepSelector.
     protocol_changed(str)
@@ -49,14 +55,15 @@ class FilePanel(QWidget):
     """
 
     folder_opened = Signal(str)
-    file_selected = Signal(str, str)
+    file_selected = Signal(str, str, str)
     sweeps_changed = Signal(list)
     protocol_changed = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._abf_pairs: list[tuple[str, str]] = []  # (name, path)
-        self._protocol_file_map: dict[str, list[int]] = {}
+        self._recordings: list[Recording] = []  # every recording in the folder
+        self._visible: list[Recording] = []     # rows of the file list, in order
+        self._protocol_file_map: dict[str, list[int]] = {}  # protocol -> indexes into _recordings
         self._current_folder: str = ""
         self._setup_ui()
 
@@ -83,7 +90,7 @@ class FilePanel(QWidget):
         proto_row = QHBoxLayout()
         proto_row.addWidget(QLabel("Protocol:"))
         self._combo_protocol = QComboBox()
-        self._combo_protocol.addItem("[No Filter]")
+        self._combo_protocol.addItem(NO_FILTER)
         self._combo_protocol.currentTextChanged.connect(self._on_protocol_changed)
         proto_row.addWidget(self._combo_protocol, stretch=1)
         layout.addLayout(proto_row)
@@ -110,24 +117,36 @@ class FilePanel(QWidget):
         return self._sweep_selector.get_selected()
 
     def get_current_file(self) -> Optional[tuple[str, str]]:
+        rec = self.get_current_recording()
+        return (rec.name, rec.path) if rec is not None else None
+
+    def get_current_recording(self) -> Optional[Recording]:
         row = self._file_list.currentRow()
-        if 0 <= row < len(self._abf_pairs):
-            return self._abf_pairs[row]
+        if 0 <= row < len(self._visible):
+            return self._visible[row]
         return None
 
-    def highlight_file(self, filename: str):
-        """Select the list item whose display name matches *filename*."""
-        for i in range(self._file_list.count()):
-            if self._file_list.item(i).text() == filename:
-                self._file_list.setCurrentRow(i)
-                break
+    def get_protocol_filter(self) -> Optional[str]:
+        """The selected protocol filter, or None for "[No Filter]"."""
+        text = self._combo_protocol.currentText()
+        return None if text in ("", NO_FILTER) else text
+
+    def highlight_file(self, filename: str, protocol: str = ""):
+        """Select the row for *filename* (a basename), and *protocol* when given."""
+        for i, rec in enumerate(self._visible):
+            if rec.filename != filename and rec.name != filename:
+                continue
+            if protocol and rec.protocol and rec.protocol != protocol:
+                continue
+            self._file_list.setCurrentRow(i)
+            break
 
     # ------------------------------------------------------------------
     # Slots
     # ------------------------------------------------------------------
 
     def _on_open_folder(self):
-        folder = QFileDialog.getExistingDirectory(self, "Select ABF folder")
+        folder = QFileDialog.getExistingDirectory(self, "Select data folder (ABF / NWB)")
         if not folder:
             return
         self._current_folder = folder
@@ -136,37 +155,31 @@ class FilePanel(QWidget):
         self.folder_opened.emit(folder)
 
     def _scan_folder(self, folder: str):
-        abf_files = sorted(glob.glob(os.path.join(folder, "**", "*.abf"), recursive=True))
-        self._abf_pairs = [(os.path.basename(f), f) for f in abf_files]
+        files = find_files(folder)
 
-        # Scan protocols
-        progress = QProgressDialog("Scanning files…", "Cancel", 0, len(abf_files), self)
+        # Scan protocols (header / metadata only); NWB files can hold several
+        progress = QProgressDialog("Scanning files…", "Cancel", 0, len(files), self)
         progress.setWindowModality(Qt.WindowModal)
         progress.setMinimumDuration(300)
 
-        protocols: set[str] = set()
+        self._recordings = []
         self._protocol_file_map.clear()
 
-        for idx, (name, path) in enumerate(self._abf_pairs):
+        for idx, path in enumerate(files):
             if progress.wasCanceled():
                 break
             progress.setValue(idx)
-            try:
-                from gigaseal.dataset import cellData
-                cd = cellData(path, loadData=False)
-                proto = getattr(cd, "protocol", "")
-                if proto:
-                    protocols.add(proto)
-                    self._protocol_file_map.setdefault(proto, []).append(idx)
-            except Exception:
-                pass
-        progress.setValue(len(abf_files))
+            for rec in recordings_for_file(path):
+                if rec.protocol:
+                    self._protocol_file_map.setdefault(rec.protocol, []).append(len(self._recordings))
+                self._recordings.append(rec)
+        progress.setValue(len(files))
 
         # Populate protocol combo
         self._combo_protocol.blockSignals(True)
         self._combo_protocol.clear()
-        self._combo_protocol.addItem("[No Filter]")
-        for p in sorted(protocols):
+        self._combo_protocol.addItem(NO_FILTER)
+        for p in sorted(self._protocol_file_map):
             self._combo_protocol.addItem(p)
         self._combo_protocol.blockSignals(False)
 
@@ -176,12 +189,15 @@ class FilePanel(QWidget):
     def _populate_file_list(self, indices=None):
         self._file_list.clear()
         if indices is None:
-            indices = range(len(self._abf_pairs))
-        for i in indices:
-            self._file_list.addItem(self._abf_pairs[i][0])
+            indices = range(len(self._recordings))
+        self._visible = [self._recordings[i] for i in indices]
+        for rec in self._visible:
+            item = QListWidgetItem(rec.name)
+            item.setToolTip(rec.path if not rec.protocol else f"{rec.path}\nprotocol: {rec.protocol}")
+            self._file_list.addItem(item)
 
     def _on_protocol_changed(self, text: str):
-        if text == "[No Filter]" or text == "":
+        if text == NO_FILTER or text == "":
             self._populate_file_list()
         else:
             indices = self._protocol_file_map.get(text, [])
@@ -189,15 +205,10 @@ class FilePanel(QWidget):
         self.protocol_changed.emit(text)
 
     def _on_file_clicked(self, row: int):
-        if row < 0 or row >= self._file_list.count():
+        if row < 0 or row >= len(self._visible):
             return
-        # Map the displayed name back to the full pair
-        display_name = self._file_list.item(row).text()
-        # Find matching pair
-        for name, path in self._abf_pairs:
-            if name == display_name:
-                self.file_selected.emit(name, path)
-                return
+        rec = self._visible[row]
+        self.file_selected.emit(rec.name, rec.path, rec.protocol)
 
     # ------------------------------------------------------------------
     # Called externally after ABF is loaded

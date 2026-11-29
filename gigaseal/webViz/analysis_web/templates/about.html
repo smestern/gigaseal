@@ -55,6 +55,13 @@ docker run -p 8000:8000 \
         Multi-analysis presets add a
         <em>Cell Summary</em> sheet: one row per file, columns prefixed by
         analysis (e.g. <code>spike.threshold_v</code>).</li>
+      <li><strong>Protocols</strong>: an NWB file can hold several protocols
+        (e.g. Long Pulse / Short Pulse). Each one is listed under the file and
+        is its own recording: click it to plot it, and “run current recording”
+        analyses only that protocol. “run all files” analyses every protocol,
+        or only the one picked in <em>protocols for “run all files”</em>.
+        Results carry a <code>protocol</code> column with one row per
+        (file, protocol).</li>
       <li><strong>Custom</strong> runs a single module with your own parameters.</li>
       <li><strong>features…</strong> picks which columns to show and export;
         the choice is remembered in your browser per analysis and sheet.</li>

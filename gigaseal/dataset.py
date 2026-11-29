@@ -2,7 +2,8 @@ import pandas as pd
 import numpy as np
 import logging
 from ipfx.sweep import Sweep, SweepSet
-from .loadFile import loadFile
+from .loadFile import loadFile, ALL_PROTOCOLS
+from .loadFile.loadNWB import _as_sweep_array
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -42,18 +43,29 @@ class cellData(object):
         clampMode (optional): str, the clamp mode of the data (default: None)
         stimUnits (optional): str, the units of the stimulus data (default: 'pA')
         respUnits (optional): str, the units of the response data (default: 'mV')
-        loadData (optional): bool, whether to load the data immediately (default: True)
+        loadData (optional): bool, whether to load the data immediately (default: True). For NWB files
+            False reads only the sweep / protocol metadata (fast protocol scans); the data arrays are empty.
+        protocol (optional): str. NWB files can hold several protocols; a cellData object
+            shows one protocol at a time (like an ABF file). Defaults to the first protocol recorded
+            in the file. Pass ALL_PROTOCOLS ("*") to view every sweep. Switch with setProtocol().
+            For an ABF file it may only name the file's own protocol (ValueError otherwise).
     returns:
         cellData object
+
+    For NWB files dataX / dataY / dataC are in s / mV / pA, `protocols` lists every protocol in the
+    file, and `sweepProtocols` / `sweepNumbers` give the protocol and NWB sweep_number of each sweep
+    in the current view.
     """
 
-    def __init__(self, file=None, dataX=None, dataY=None, dataC=None, name=None, protocolList=None, clampMode=None, stimUnits='pA', respUnits='mV', loadData=True):
+    def __init__(self, file=None, dataX=None, dataY=None, dataC=None, name=None, protocolList=None, clampMode=None, stimUnits='pA', respUnits='mV', loadData=True, protocol=None):
         logger.info(f"Creating cellData object")
         # if the file is not none, then we are loading from a file
         self.protocolList = protocolList
+        self._nwb = None #full-file sweep table for NWB files, None otherwise
         if file is not None:
             logger.info(f"Loading data from file: {file}")
-            #if protocol list is provided, set the protocol
+            is_nwb = str(file).lower().endswith('.nwb')
+            #NWB: load every sweep in mV / pA, the protocol view is selected below
             self.dataX, self.dataY, self.dataC, self._file_obj = loadFile(file, load_data=loadData, return_obj=True)
             self.data = [self.dataX, self.dataY, self.dataC]
             self.file = file
@@ -62,6 +74,12 @@ class cellData(object):
             self.name = '.'.join(os.path.basename(file).split('.')[:-1])
             self._load_from_file()
             self.protocol = self._file_obj.protocol
+            if is_nwb:
+                self._init_nwb_view(protocol, loaded=loadData)
+                return
+            #an ABF file holds one protocol: protocol= may only name that one (lets callers treat all files alike)
+            if protocol not in (None, ALL_PROTOCOLS) and str(protocol).strip().casefold() != str(self.protocol).strip().casefold():
+                raise ValueError(f"{self.name} holds protocol '{self.protocol}', not '{protocol}'")
         else:
             logger.info(f"Loading data from arrays")
             self.data = None
@@ -107,15 +125,83 @@ class cellData(object):
         self.abfID = getattr(self._file_obj, 'abfID', self.name)
         self.abfFilePath = getattr(self._file_obj, 'abfFilePath', self.filePath)
 
+    def _init_nwb_view(self, protocol, loaded=True):
+        obj = self._file_obj
+        self._nwb = dict(
+            dataX=list(self.dataX) if loaded else None,
+            dataY=list(self.dataY) if loaded else None,
+            dataC=list(self.dataC) if loaded else None,
+            protocols=list(obj.sweepProtocols),
+            numbers=list(obj.sweepNumbers),
+            inventory=list(obj.protocols),
+        )
+        if protocol is None:
+            if not obj.protocols:
+                raise ValueError(f"No sweeps found in {self.filePath}")
+            protocol = obj.protocols[0]
+            if len(obj.protocols) > 1:
+                logger.warning(f"{self.name} holds {len(obj.protocols)} protocols {obj.protocols}; "
+                               f"using '{protocol}'. Pass protocol= or call setProtocol() to pick another.")
+        self.setProtocol(protocol)
+
     def setProtocol(self, protocol):
         """
         Some files / datasets may have multiple protocols, this allows the user to set the protocol for the data.
-        This is useful for when the data is loaded from a file, and the protocol is not known.
+
+        For NWB-backed data this selects the sweeps of that protocol (case-insensitive name, or
+        ALL_PROTOCOLS for every sweep): dataX / dataY / dataC, sweepCount, sweepProtocols and
+        sweepNumbers then describe only those sweeps, and the current sweep resets to 0.
+        Raises ValueError if the protocol is not in the file.
+        For ABF / array-backed data it only sets the protocol label (useful when it is not known).
 
         Parameters:
         protocol (str): The protocol to set for the dataset.
         """
-        self.protocol = protocol
+        if self._nwb is None:
+            self.protocol = protocol
+            return
+        labels = self._nwb["protocols"]
+        if protocol == ALL_PROTOCOLS:
+            idx = list(range(len(labels)))
+            self.protocol = ", ".join(self._nwb["inventory"])
+        else:
+            key = str(protocol).strip().casefold()
+            idx = [k for k, p in enumerate(labels) if p.casefold() == key]
+            if not idx:
+                raise ValueError(f"Protocol '{protocol}' not found in {self.name}. "
+                                 f"Available protocols: {self._nwb['inventory']}")
+            self.protocol = labels[idx[0]]
+        self._nwb_index = idx
+        if self._nwb["dataY"] is None: #metadata only (loadData=False)
+            self.dataX, self.dataY, self.dataC = [], [], []
+        else:
+            self.dataX = _as_sweep_array([self._nwb["dataX"][k] for k in idx])
+            self.dataY = _as_sweep_array([self._nwb["dataY"][k] for k in idx])
+            self.dataC = _as_sweep_array([self._nwb["dataC"][k] for k in idx])
+        self.data = [self.dataX, self.dataY, self.dataC]
+        if len(self.dataX):
+            self.setSweep(0)
+
+    @property
+    def protocols(self):
+        """Every protocol in the source file (NWB files can hold several)."""
+        if self._nwb is not None:
+            return list(self._nwb["inventory"])
+        return [self.protocol] if self.protocol else []
+
+    @property
+    def sweepProtocols(self):
+        """Protocol of each sweep in the current view."""
+        if self._nwb is not None:
+            return [self._nwb["protocols"][k] for k in self._nwb_index]
+        return [self.protocol] * self.sweepCount
+
+    @property
+    def sweepNumbers(self):
+        """NWB sweep_number of each sweep in the current view, None for non-NWB data."""
+        if self._nwb is not None:
+            return [self._nwb["numbers"][k] for k in self._nwb_index]
+        return None
 
     #pyABF.abf like properties
     def setSweep(self, sweep):
@@ -133,10 +219,12 @@ class cellData(object):
         
     @property
     def sweepList(self):
-        return list(range(len(self.dataX)))
+        return list(range(self.sweepCount))
 
     @property
     def sweepCount(self):
+        if self._nwb is not None:
+            return len(self._nwb_index)
         return len(self.dataX)
     
     @property

@@ -35,13 +35,14 @@ class ResultsPanel(QWidget):
 
     Signals
     -------
-    file_highlight_requested(str)
+    file_highlight_requested(str, str)
         Emitted when the user clicks a row whose DataFrame contains a
-        ``filename`` column — carries the filename string so the
-        FilePanel can highlight it.
+        ``filename`` (legacy) or ``file`` column — carries the file's
+        basename and the row's ``protocol`` ("" if none) so the FilePanel
+        can highlight that recording.
     """
 
-    file_highlight_requested = Signal(str)
+    file_highlight_requested = Signal(str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -161,13 +162,25 @@ class ResultsPanel(QWidget):
         df = model.get_dataframe()
         try:
             row = df.iloc[index.row()]
-            if "filename" in df.columns:
-                fname = str(row["filename"])
-                if not fname.endswith(".abf"):
-                    fname += ".abf"
-                self.file_highlight_requested.emit(fname)
+            target = self.row_recording(row, df.columns)
+            if target is not None:
+                self.file_highlight_requested.emit(*target)
         except Exception:
             pass
+
+    @staticmethod
+    def row_recording(row, columns):
+        """``(file basename, protocol)`` a result row came from, or None."""
+        if "filename" in columns:  # legacy frames: name without extension
+            fname = str(row["filename"])
+            if not fname.lower().endswith((".abf", ".nwb")):
+                fname += ".abf"
+        elif "file" in columns:  # framework frames: full path
+            fname = os.path.basename(str(row["file"]))
+        else:
+            return None
+        protocol = row["protocol"] if "protocol" in columns else ""
+        return fname, protocol if isinstance(protocol, str) else ""
 
     def _export(self, fmt: str):
         if fmt == "csv":
