@@ -26,9 +26,38 @@ Versions follow [PEP 440](https://peps.python.org/pep-0440/):
    - `python -c "from importlib.metadata import version; print(version('gigaseal'))"`
    both report the new version.
 3. `pytest tests/` — green.
-4. `python -m build` (sdist + wheel).
-5. Tag `vX.Y.Z[bN]`; mark GitHub release as **pre-release** for betas/rcs.
-6. `twine upload dist/*` (or `dist/*bN*` for a targeted beta upload).
+4. Commit the bump and merge it to `main`.
+5. Tag that commit on `main` and push the tag:
+   `git tag v1.0.0b2 && git push origin v1.0.0b2`
+
+Pushing the tag runs [.github/workflows/release.yml](../../.github/workflows/release.yml), which:
+
+- fails fast unless the tag equals `__version__`, the commit is on `main`, and that
+  version is not already on PyPI;
+- re-runs the full CI suite (`python-package-conda.yml`) on the tagged commit;
+- builds sdist + wheel and runs `twine check --strict`;
+- uploads to PyPI via Trusted Publishing (no API token in GitHub);
+- creates the GitHub release with the files attached, marked **pre-release**
+  automatically for `aN` / `bN` / `rcN` / `.devN` versions.
+
+To dry-run the build without uploading, open the workflow in the Actions tab and
+click **Run workflow**. A bad tag can be deleted and re-pushed
+(`git push --delete origin vX`), but a version that reached PyPI can never be
+re-uploaded, so fix forward with the next version.
+
+### One-time setup
+
+1. **PyPI**: at <https://pypi.org/manage/account/publishing/>, add a *pending
+   publisher*: project `gigaseal`, owner `smestern`, repository `gigaseal`, workflow
+   `release.yml`, environment `pypi`. The first successful run creates the project.
+2. **GitHub**: Settings → Environments → **New environment** `pypi`. Optionally add
+   yourself as a required reviewer (each upload waits for a click) and restrict
+   deployment to tags matching `v*`.
+
+### Manual fallback
+
+`python -m build` then `twine upload dist/*` from a clean checkout still works, with a
+PyPI API token.
 
 ## 1.0.0 release gate
 

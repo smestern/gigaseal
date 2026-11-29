@@ -1,6 +1,10 @@
 name: Python Package using Conda
 
-on: [push, pull_request]
+on:
+  push:
+    branches: ["**"]  # branches only: tag pushes are tested by release.yml instead
+  pull_request:
+  workflow_call:      # lets release.yml run this suite as its pre-publish gate
 
 jobs:
   build:

@@ -1,11 +1,26 @@
 [build-system]
-requires = ["setuptools >= 61.0"]
+requires = ["setuptools >= 77.0"]  # 77+ for the SPDX `license` string
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "gigaseal"
 dynamic = ["version"]
+description = "Batch electrophysiology feature extraction, analysis, and visualization for ABF and NWB recordings."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "smestern" }]
 requires-python = ">=3.11"
+keywords = ["electrophysiology", "patch-clamp", "neuroscience", "abf", "nwb", "ipfx"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
 dependencies = [
     "numpy>=1.21.0",
     "h5py>=3.0",
@@ -16,11 +31,18 @@ dependencies = [
     "ipfx>=2.1.0"
 ]
 
+[project.urls]
+Homepage = "https://github.com/smestern/gigaseal"
+Repository = "https://github.com/smestern/gigaseal"
+Issues = "https://github.com/smestern/gigaseal/issues"
 
 [tool.setuptools.packages.find]
-where = ["."]  # list of folders that contain the packages (["."] by default)
-include = ["*"]  # package names should match these glob patterns (["*"] by default)
-exclude = ["tests"]  # exclude packages matching these glob patterns (empty by default)
+where = ["."]
+# Only ship the gigaseal package. Namespace discovery is on by default, so "*" would
+# also install any other top-level folder (notebooks/, docs/ ...) into site-packages.
+include = ["gigaseal*"]
+# Local PyInstaller output (gitignored) would otherwise be swept into a working-tree build.
+exclude = ["gigaseal.bin.build*", "gigaseal.bin.dist*"]
 
 [tool.setuptools.dynamic]
 version = { attr = "gigaseal.__version__" }
