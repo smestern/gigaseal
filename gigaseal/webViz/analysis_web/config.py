@@ -73,6 +73,12 @@ class WebConfig:
     # Demo dataset preload (public profile only).
     demo_dataset_path: Optional[Path] = None
 
+    # Import of public NWB files from the DANDI Archive (both profiles).
+    # Imported files share the upload quota and size cap above.
+    allow_dandi: bool = True
+    dandi_api_url: str = "https://api.dandiarchive.org/api"
+    dandi_max_concurrent: int = 2
+
     # Number of reverse proxies in front of the app (Railway / Fly / Render
     # each add one). >0 makes Flask trust X-Forwarded-For / -Proto so rate
     # limiting keys on the real client IP.
@@ -155,6 +161,14 @@ def get_config() -> WebConfig:
     trust_proxy = _env_int("GIGASEAL_TRUST_PROXY", None)
     if trust_proxy is not None:
         cfg.trust_proxy = max(0, trust_proxy)
+
+    cfg.allow_dandi = _env_bool("GIGASEAL_ALLOW_DANDI", cfg.allow_dandi)
+    dandi_api = os.environ.get("GIGASEAL_DANDI_API_URL")
+    if dandi_api:
+        cfg.dandi_api_url = dandi_api.strip().rstrip("/")
+    dandi_slots = _env_int("GIGASEAL_DANDI_MAX_CONCURRENT", None)
+    if dandi_slots is not None:
+        cfg.dandi_max_concurrent = max(1, dandi_slots)
 
     cfg.session_root.mkdir(parents=True, exist_ok=True)
     return cfg

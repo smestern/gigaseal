@@ -28,6 +28,7 @@ const CUSTOM = "__custom__";
 const state = {
   config: {},
   files: [],
+  quota: null,
   modules: {},
   presets: [],
   mode: null,          // preset id or CUSTOM
@@ -73,7 +74,7 @@ function renderFileList(body) {
           <span class="size">${f.size_mb} MB</span>
           <button class="del" title="remove">×</button>
         </span>
-      </div>${sub}`;
+      </div>${sourceBadge(f.source)}${sub}`;
     li.querySelector(".file-row").addEventListener("click", (ev) => {
       if (ev.target.classList.contains("del")) return;
       selectFile(f.name, protocols.length > 1 ? protocols[0] : null);
@@ -114,13 +115,26 @@ function renderFileList(body) {
     list.appendChild(li);
   }
   if (!body.files.length) {
+    const extra = [state.config.has_demo && "load the demo data",
+      state.config.allow_dandi && "import from DANDI"].filter(Boolean);
     list.innerHTML = `<li class="empty muted">No files yet — upload ABF / NWB${
-      state.config.has_demo ? " or load the demo data" : ""}.</li>`;
+      extra.length ? (extra.length > 1 ? ", " : " or ") + extra.join(" or ") : ""}.</li>`;
   }
+  state.quota = body.quota;
   highlightRecording();
   renderProtocolFilter();
   renderQuota(body.quota);
   updateRunButtons();
+  updateDandiButtons();
+}
+
+// Link back to where an imported file came from (DANDI dandiset or asset).
+function sourceBadge(src) {
+  if (!src || src.origin !== "dandi") return "";
+  const label = src.dandiset_id ? `DANDI ${src.dandiset_id}` : "DANDI";
+  const tip = [src.path, src.citation, (src.license || []).join(", ")].filter(Boolean).join("\n");
+  return `<a class="src-badge" href="${esc(src.url)}" target="_blank" rel="noopener"
+    title="${esc(tip)}">${esc(label)}</a>`;
 }
 
 function highlightRecording() {
@@ -183,6 +197,179 @@ $("#demo-btn")?.addEventListener("click", async () => {
     await refreshFiles();
     if (!state.currentFile && state.files.length) selectFirstRecording();
   } catch (e) { alert(e.message); }
+});
+
+// ---------------------------------------------------------------- DANDI
+// Paste a DANDI link: a file link imports straight away, a dandiset or folder
+// link opens a paged list of its .nwb files to pick from.
+const dandi = { set: null, path: "", q: "", page: 1, busy: false, seq: 0 };
+
+function dandiStatus(text, cls = "muted") {
+  const el = $("#dandi-status");
+  if (!el) return;
+  el.textContent = text;
+  el.className = `dandi-status ${cls}`;
+}
+
+function quotaFull() {
+  const q = state.quota;
+  return Boolean(q && q.files_max != null && q.files_used >= q.files_max);
+}
+
+function updateDandiButtons() {
+  const full = quotaFull();
+  document.querySelectorAll("#dandi-assets button[data-asset]").forEach((btn) => {
+    if (btn.dataset.tooLarge === "true") return;
+    btn.disabled = dandi.busy || full;
+    btn.title = full ? "session file limit reached — remove a file first" : "";
+  });
+  const go = $("#dandi-btn");
+  if (go) go.disabled = dandi.busy;
+}
+
+function setDandiBusy(busy) {
+  dandi.busy = busy;
+  updateDandiButtons();
+}
+
+$("#dandi-form")?.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const url = $("#dandi-input").value.trim();
+  if (!url || dandi.busy) return;
+  setDandiBusy(true);
+  dandiStatus("looking it up on DANDI…");
+  let found = null;
+  try {
+    found = await api(`/api/dandi/resolve?url=${encodeURIComponent(url)}`);
+  } catch (e) {
+    dandiStatus(e.message, "error");
+  } finally {
+    setDandiBusy(false);
+  }
+  if (!found) return;
+  if (found.kind === "asset") {
+    if (await dandiImport(found.asset, found.dandiset)) $("#dandi-input").value = "";
+    return;
+  }
+  dandi.set = found.dandiset;
+  dandi.path = found.path || "";
+  dandi.q = "";
+  dandi.page = 1;
+  $("#dandi-filter").value = "";
+  dandiStatus("");
+  await dandiBrowse();
+});
+
+async function dandiImport(asset, set) {
+  if (asset.too_large) {
+    dandiStatus(`${asset.name} is ${asset.size_mb} MB — over this server's ` +
+      `${state.config.max_file_size_mb} MB per-file limit`, "error");
+    return false;
+  }
+  if (quotaFull()) {
+    dandiStatus("session file limit reached — remove a file first", "error");
+    return false;
+  }
+  if (dandi.busy) return false;
+  setDandiBusy(true);
+  const size = asset.size_mb != null ? ` (${asset.size_mb} MB)` : "";
+  dandiStatus(`fetching ${asset.name}${size} from DANDI…`);
+  const body = { asset_id: asset.asset_id };
+  if (set) Object.assign(body, { dandiset_id: set.dandiset_id, version: set.version });
+  try {
+    const r = await api("/api/dandi/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const added = r.added[0];
+    dandiStatus(`added ${added.name}`, "ok");
+    setDandiBusy(false);
+    await refreshFiles();
+    const f = fileEntry(added.name);
+    if (f) selectFile(f.name, (f.protocols || []).length > 1 ? f.protocols[0] : null);
+    return true;
+  } catch (e) {
+    dandiStatus(e.message, "error");
+    return false;
+  } finally {
+    setDandiBusy(false);
+  }
+}
+
+async function dandiBrowse() {
+  const s = dandi.set;
+  const seq = ++dandi.seq;
+  const current = () => seq === dandi.seq && dandi.set === s;
+  $("#dandi-browser").hidden = false;
+  const title = $("#dandi-title");
+  title.textContent = `${s.dandiset_id} · ${s.name || "dandiset"}`;
+  title.href = s.url;
+  title.title = s.citation || "";
+  $("#dandi-meta").textContent = [
+    `version ${s.version}`, (s.license || []).join(", "),
+    dandi.path ? `in ${dandi.path}` : "",
+  ].filter(Boolean).join(" · ");
+  $("#dandi-all-files").hidden = !dandi.path;
+  const list = $("#dandi-assets");
+  list.innerHTML = `<li class="muted">loading…</li>`;
+  $("#dandi-prev").disabled = true;
+  $("#dandi-next").disabled = true;
+  const qs = new URLSearchParams({ version: s.version, page: String(dandi.page) });
+  if (dandi.path) qs.set("path", dandi.path);
+  if (dandi.q) qs.set("q", dandi.q);
+  let r;
+  try {
+    r = await api(`/api/dandi/dandisets/${encodeURIComponent(s.dandiset_id)}/assets?${qs}`);
+  } catch (e) {
+    if (current()) list.innerHTML = `<li class="error">${esc(e.message)}</li>`;
+    return;
+  }
+  if (!current()) return;  // closed, re-paged or another dandiset opened meanwhile
+  list.innerHTML = "";
+  if (!r.results.length) {
+    list.innerHTML = `<li class="muted">no .nwb files${dandi.q ? " match the filter" : ""}</li>`;
+  }
+  for (const a of r.results) {
+    const li = document.createElement("li");
+    li.innerHTML = `<span class="dname" title="${esc(a.path)}">${esc(a.name)}</span>
+      <span class="size">${a.size_mb ?? "?"} MB</span>
+      <button type="button" class="mini" data-asset="${esc(a.asset_id)}">add</button>`;
+    const btn = li.querySelector("button");
+    if (a.too_large) {
+      btn.dataset.tooLarge = "true";
+      btn.disabled = true;
+      btn.textContent = "too big";
+      btn.title = `over this server's ${r.max_file_size_mb} MB per-file limit`;
+      li.classList.add("too-large");
+    }
+    btn.addEventListener("click", () => dandiImport(a, s));
+    list.appendChild(li);
+  }
+  $("#dandi-page").textContent = `page ${r.page} / ${r.pages} · ${r.count} files`;
+  $("#dandi-prev").disabled = r.page <= 1;
+  $("#dandi-next").disabled = r.page >= r.pages;
+  updateDandiButtons();
+}
+
+$("#dandi-close")?.addEventListener("click", () => {
+  $("#dandi-browser").hidden = true;
+  dandi.set = null;
+  dandi.seq += 1;
+});
+$("#dandi-prev")?.addEventListener("click", () => { dandi.page -= 1; dandiBrowse(); });
+$("#dandi-next")?.addEventListener("click", () => { dandi.page += 1; dandiBrowse(); });
+$("#dandi-all-files")?.addEventListener("click", () => {
+  dandi.path = "";
+  dandi.page = 1;
+  dandiBrowse();
+});
+$("#dandi-filter")?.addEventListener("keydown", (ev) => {
+  if (ev.key !== "Enter") return;
+  ev.preventDefault();
+  dandi.q = ev.target.value.trim();
+  dandi.page = 1;
+  dandiBrowse();
 });
 
 // ---------------------------------------------------------------- trace

@@ -35,6 +35,39 @@
         NFS-mounted server-side file picker. Run it on a lab VM.</li>
     </ul>
 
+    <h2 id="dandi">public data from DANDI</h2>
+    <p>
+      You can analyse public recordings from the
+      <a href="https://dandiarchive.org" target="_blank" rel="noopener">DANDI Archive</a>
+      without downloading them yourself. Paste a link into
+      <em>import public data from DANDI</em> and press <em>fetch</em>:
+    </p>
+    <ul>
+      <li><strong>a dandiset</strong>, e.g. <code>https://dandiarchive.org/dandiset/000020</code>,
+        <code>DANDI:000020</code> or just <code>000020</code>. A list of its
+        <code>.nwb</code> files opens; filter it by name and <em>add</em> the
+        ones you want. A <code>…/files?location=sub-…</code> link opens that folder.</li>
+      <li><strong>one file</strong>: the file's download link
+        (<code>https://api.dandiarchive.org/api/assets/&lt;id&gt;/download/</code>),
+        a Neurosift link, a <code>dandi://dandi/&lt;id&gt;/&lt;path&gt;.nwb</code>
+        URL or a bare asset id. The file is imported straight away.</li>
+    </ul>
+    <p>
+      The server downloads the file from DANDI into your session, where it
+      behaves exactly like an upload: it counts toward the same
+      {% if profile == 'public' %}5 files × 50 MB{% else %}session{% endif %}
+      limit and is deleted with the session. Only intracellular (icephys) NWB
+      files with current-clamp sweeps can be analysed; other files are
+      rejected on import. Published dandisets open at their latest published
+      version.
+    </p>
+    <p>
+      Most DANDI data is shared under CC-BY-4.0: if you use results derived
+      from it, cite the dandiset. Hover the <em>DANDI</em> badge next to an
+      imported file for its citation and licence, or click it to open the
+      dandiset.
+    </p>
+
     <h2 id="self-host">self-host with Docker</h2>
     <pre><code>git clone https://github.com/smestern/gigaseal
 cd gigaseal

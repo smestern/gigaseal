@@ -8,6 +8,7 @@ handlers stay profile-agnostic.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import shutil
@@ -23,6 +24,9 @@ logger = logging.getLogger(__name__)
 
 _ALLOWED_SUFFIXES = {".abf", ".nwb"}
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+# Provenance sidecar written next to imported files (e.g. from DANDI). Its
+# suffix keeps it out of listings and quota.
+_SOURCE_SUFFIX = ".source.json"
 
 
 class QuotaError(Exception):
@@ -38,19 +42,38 @@ class FileEntry:
     name: str
     size_bytes: int
     path: Path
+    source: Optional[dict] = None  # provenance of imported files, e.g. DANDI
 
     def to_dict(self) -> dict:
-        return {
+        out = {
             "name": self.name,
             "size_bytes": self.size_bytes,
             "size_mb": round(self.size_bytes / (1024 * 1024), 2),
         }
+        if self.source:
+            out["source"] = self.source
+        return out
 
 
 def _sanitize_filename(name: str) -> str:
     base = Path(name).name
     cleaned = _SAFE_NAME.sub("_", base).strip("._") or "file"
     return cleaned[:120]
+
+
+def _source_path(file_path: Path) -> Path:
+    return file_path.with_name(file_path.name + _SOURCE_SUFFIX)
+
+
+def _read_source(file_path: Path) -> Optional[dict]:
+    sidecar = _source_path(file_path)
+    if not sidecar.is_file():
+        return None
+    try:
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 class SessionStore:
@@ -97,6 +120,7 @@ class SessionStore:
                         name=child.name,
                         size_bytes=child.stat().st_size,
                         path=child,
+                        source=_read_source(child),
                     )
                 )
         return entries
@@ -142,6 +166,8 @@ class SessionStore:
         while target.exists():
             target = target_dir / f"{Path(safe_name).stem}_{i}{suffix}"
             i += 1
+        # A stale sidecar must not label this new file.
+        _source_path(target).unlink(missing_ok=True)
 
         max_bytes = self.config.max_upload_bytes
         written = 0
@@ -170,6 +196,9 @@ class SessionStore:
 
     def delete_file(self, sid: str, filename: str) -> bool:
         target = self.dir_for(sid) / _sanitize_filename(filename)
+        if target.suffix.lower() not in _ALLOWED_SUFFIXES:
+            return False
+        _source_path(target).unlink(missing_ok=True)
         if target.is_file():
             target.unlink()
             return True
@@ -177,7 +206,14 @@ class SessionStore:
 
     def file_path(self, sid: str, filename: str) -> Optional[Path]:
         target = self.dir_for(sid) / _sanitize_filename(filename)
+        if target.suffix.lower() not in _ALLOWED_SUFFIXES:
+            return None
         return target if target.is_file() else None
+
+    def write_source(self, sid: str, filename: str, meta: dict) -> None:
+        """Record where an imported file came from (shown in the file list)."""
+        target = self.dir_for(sid) / _sanitize_filename(filename)
+        _source_path(target).write_text(json.dumps(meta), encoding="utf-8")
 
     def copy_demo(self, sid: str) -> List[FileEntry]:
         """Copy the bundled demo dataset into the session dir (public profile)."""

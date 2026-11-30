@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import logging
 import re
+import threading
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -21,6 +22,8 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 from . import results as results_mod
 from .config import WebConfig, get_config
+from . import dandi as dandi_mod
+from .dandi import DandiClient, DandiError
 from .jobs import Job, JobManager, JobRejected
 from .json_provider import SafeJSONProvider
 from .presets import get_preset, list_presets
@@ -77,6 +80,11 @@ def create_app(config: Optional[WebConfig] = None) -> Flask:
     app.extensions["gigaseal_config"] = cfg
     app.extensions["gigaseal_sessions"] = sessions
     app.extensions["gigaseal_jobs"] = jobs
+    # Looked up per request so tests (or operators) can swap the client.
+    app.extensions["gigaseal_dandi"] = DandiClient(cfg.dandi_api_url)
+    app.extensions["gigaseal_dandi_slots"] = threading.BoundedSemaphore(
+        max(1, cfg.dandi_max_concurrent)
+    )
 
     _register_auth(app, cfg)
     _register_rate_limit(app, cfg)
@@ -144,6 +152,10 @@ def _register_rate_limit(app: Flask, cfg: WebConfig) -> None:
 def _register_error_handlers(app: Flask) -> None:
     @app.errorhandler(QuotaError)
     def _quota(exc: QuotaError):
+        return jsonify({"error": str(exc)}), exc.status_code
+
+    @app.errorhandler(DandiError)
+    def _dandi(exc: DandiError):
         return jsonify({"error": str(exc)}), exc.status_code
 
     @app.errorhandler(JobRejected)
@@ -279,6 +291,7 @@ def _register_routes(
             max_mb=cfg.max_file_size_mb,
             has_demo=bool(cfg.demo_dataset_path),
             allow_server_paths=cfg.allow_server_paths,
+            allow_dandi=cfg.allow_dandi,
         )
 
     @app.get("/about")
@@ -296,6 +309,7 @@ def _register_routes(
                 "max_file_size_mb": cfg.max_file_size_mb,
                 "has_demo": bool(cfg.demo_dataset_path),
                 "allow_server_paths": cfg.allow_server_paths,
+                "allow_dandi": cfg.allow_dandi,
                 "max_concurrent_jobs": cfg.max_concurrent_jobs,
             }
         )
@@ -367,6 +381,101 @@ def _register_routes(
         return jsonify(
             {
                 "added": _file_dicts(added),
+                "files": _file_dicts(sessions.list_files(sid)),
+                "quota": sessions.quota_status(sid),
+            }
+        )
+
+    # ------------------------------------------------------------------
+    # DANDI Archive import
+    # ------------------------------------------------------------------
+
+    def _dandi_client() -> DandiClient:
+        if not cfg.allow_dandi:
+            abort(404, description="DANDI import is disabled on this server")
+        return app.extensions["gigaseal_dandi"]
+
+    @app.get("/api/dandi/resolve")
+    @limit
+    def api_dandi_resolve():
+        """What a pasted DANDI link points at: one file, or a dandiset / folder."""
+        client = _dandi_client()
+        ref = dandi_mod.parse_dandi_url(request.args.get("url", ""))
+        dandiset = client.dandiset(ref.dandiset_id, ref.version) if ref.dandiset_id else None
+        if ref.kind == "asset":
+            if ref.asset_id:
+                asset = client.asset(ref.asset_id)
+            else:
+                asset = client.asset_by_path(ref.dandiset_id, dandiset["version"], ref.path)
+            return jsonify(
+                {
+                    "kind": "asset",
+                    "asset": dandi_mod.asset_view(asset, cfg.max_upload_bytes),
+                    "dandiset": dandiset,
+                }
+            )
+        return jsonify({"kind": "dandiset", "dandiset": dandiset, "path": ref.path})
+
+    @app.get("/api/dandi/dandisets/<dandiset_id>/assets")
+    @limit
+    def api_dandi_assets(dandiset_id: str):
+        """One page of a dandiset's .nwb files. ``?version=&path=&q=&page=``."""
+        client = _dandi_client()
+        version = dandi_mod.validate_version(request.args.get("version"))
+        if version is None:
+            version = client.dandiset(dandiset_id)["version"]
+        try:
+            page = int(request.args.get("page", 1))
+        except ValueError:
+            return jsonify({"error": "'page' must be an integer"}), 400
+        listing = client.list_nwb(
+            dandiset_id,
+            version,
+            path_prefix=request.args.get("path", ""),
+            query=request.args.get("q", ""),
+            page=page,
+        )
+        listing["results"] = [
+            dandi_mod.asset_view(a, cfg.max_upload_bytes) for a in listing["results"]
+        ]
+        listing.update(
+            dandiset_id=dandiset_id,
+            version=version,
+            max_file_size_mb=cfg.max_file_size_mb,
+        )
+        return jsonify(listing)
+
+    @app.post("/api/dandi/import")
+    @limit
+    def api_dandi_import():
+        """Download one DANDI asset into the session.
+
+        Body: ``{"asset_id": <uuid>, "dandiset_id": <6 digits>?, "version": <str>?}``.
+        Responds like an upload: ``{added, files, quota}``.
+        """
+        client = _dandi_client()
+        sid = _current_sid(sessions)
+        sessions.prune_expired()
+        body = request.get_json(silent=True) or {}
+        asset_id = dandi_mod.validate_asset_id(body.get("asset_id"))
+        dandiset = None
+        if body.get("dandiset_id"):
+            dandiset = client.dandiset(
+                dandi_mod.validate_dandiset_id(body["dandiset_id"]),
+                dandi_mod.validate_version(body.get("version")),
+            )
+        asset = client.asset(asset_id)
+        entry = dandi_mod.import_asset(
+            sessions,
+            sid,
+            client,
+            asset,
+            dandiset=dandiset,
+            semaphore=app.extensions["gigaseal_dandi_slots"],
+        )
+        return jsonify(
+            {
+                "added": _file_dicts([entry]),
                 "files": _file_dicts(sessions.list_files(sid)),
                 "quota": sessions.quota_status(sid),
             }

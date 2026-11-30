@@ -243,3 +243,44 @@ button.mini { padding: 1px 6px; font-size: 11px; margin-right: 8px; }
 .prose pre { background: var(--panel-2); padding: 12px; border-radius: 6px; overflow-x: auto; }
 .prose pre code { background: transparent; padding: 0; }
 .prose a { color: var(--accent); }
+
+/* DANDI import */
+.dandi-form { margin: 0 0 4px; }
+.dandi-form label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.dandi-form label a { color: var(--accent); }
+.dandi-row { display: flex; gap: 6px; }
+.dandi-row input { flex: 1; min-width: 0; }
+.dandi-status { font-size: 12px; min-height: 16px; margin-bottom: 6px; word-break: break-word; }
+.dandi-status.error { color: var(--danger); }
+.dandi-status.ok { color: var(--ok); }
+.dandi-browser {
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px;
+  padding: 8px; margin-bottom: 10px; font-size: 12px;
+}
+.dandi-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; }
+.dandi-head a { color: var(--accent); text-decoration: none; font-weight: 600; word-break: break-word; }
+.dandi-head a:hover { text-decoration: underline; }
+.dandi-head button.mini { margin-right: 0; flex: none; }
+.dandi-meta { margin: 3px 0 6px; font-size: 11px; }
+.link-btn { background: none; border: none; padding: 0; color: var(--accent); font-size: 11px; cursor: pointer; }
+.link-btn:hover:not(:disabled) { background: none; text-decoration: underline; }
+.dandi-browser input[type="search"], .dandi-row input[type="text"] {
+  background: var(--bg); border: 1px solid var(--border); color: var(--text);
+  border-radius: 4px; padding: 4px 6px; font-size: 12px; width: 100%;
+}
+.dandi-assets { list-style: none; margin: 6px 0; padding: 0; max-height: 260px; overflow: auto; }
+.dandi-assets li { display: flex; align-items: center; gap: 6px; padding: 3px 2px; border-bottom: 1px solid var(--border); }
+.dandi-assets li:last-child { border-bottom: none; }
+.dandi-assets .dname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dandi-assets .size { color: var(--muted); font-size: 11px; flex: none; }
+.dandi-assets button.mini { margin-right: 0; flex: none; }
+.dandi-assets li.too-large .dname { color: var(--muted); }
+.dandi-pager { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.dandi-pager button.mini { margin-right: 0; }
+.file-list .src-badge {
+  display: inline-block; margin: 0 8px 4px; padding: 0 5px; font-size: 10px;
+  color: var(--accent); border: 1px solid var(--accent); border-radius: 3px;
+  text-decoration: none; align-self: flex-start;
+}
+.file-list .src-badge:hover { background: var(--accent-strong); color: white; }
+.file-list > li.active .src-badge { color: white; border-color: white; }

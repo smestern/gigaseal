@@ -16,7 +16,8 @@
       data-max-files="{{ max_files or '' }}"
       data-max-mb="{{ max_mb or '' }}"
       data-has-demo="{{ 'true' if has_demo else 'false' }}"
-      data-allow-server-paths="{{ 'true' if allow_server_paths else 'false' }}">
+      data-allow-server-paths="{{ 'true' if allow_server_paths else 'false' }}"
+      data-allow-dandi="{{ 'true' if allow_dandi else 'false' }}">
 
   <header class="topbar">
     <div class="brand">
@@ -31,7 +32,8 @@
 
   {% if profile == 'public' %}
   <div class="banner">
-    Public demo · limited to {{ max_files }} files × {{ max_mb }} MB per session.
+    Public demo · limited to {{ max_files }} files × {{ max_mb }} MB per session
+    (uploads and DANDI imports alike).
     For full batches, <a href="/about#self-host">self-host with Docker</a>.
   </div>
   {% endif %}
@@ -50,6 +52,35 @@
         <button id="demo-btn" type="button">load demo data</button>
         {% endif %}
       </div>
+      {% if allow_dandi %}
+      <form id="dandi-form" class="dandi-form" autocomplete="off">
+        <label for="dandi-input">or import public data from
+          <a href="https://dandiarchive.org" target="_blank" rel="noopener">DANDI</a></label>
+        <div class="dandi-row">
+          <input type="text" id="dandi-input" spellcheck="false"
+                 placeholder="DANDI link or dandiset id, e.g. 000020" />
+          <button type="submit" id="dandi-btn">fetch</button>
+        </div>
+      </form>
+      <div id="dandi-status" class="dandi-status muted" role="status"></div>
+      <div id="dandi-browser" class="dandi-browser" hidden>
+        <div class="dandi-head">
+          <a id="dandi-title" target="_blank" rel="noopener"></a>
+          <button type="button" id="dandi-close" class="mini" title="close">×</button>
+        </div>
+        <div class="dandi-meta muted">
+          <span id="dandi-meta"></span>
+          <button type="button" id="dandi-all-files" class="link-btn" hidden>show all files</button>
+        </div>
+        <input type="search" id="dandi-filter" placeholder="filter file names (Enter)" spellcheck="false" />
+        <ul id="dandi-assets" class="dandi-assets"></ul>
+        <div class="dandi-pager">
+          <button type="button" id="dandi-prev" class="mini">‹ prev</button>
+          <span id="dandi-page" class="muted"></span>
+          <button type="button" id="dandi-next" class="mini">next ›</button>
+        </div>
+      </div>
+      {% endif %}
       <ul id="file-list" class="file-list"></ul>
     </section>
 

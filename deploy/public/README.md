@@ -39,12 +39,21 @@ Optional variables:
 | `GIGASEAL_TRUST_PROXY` | `1` (public) | Reverse-proxy hops to trust for client IP (rate limiting). |
 | `WEB_THREADS` | `8` | gunicorn threads in the single worker. |
 | `GIGASEAL_DEMO_DIR` | `/app/data` | Folder copied by “load demo data”. |
+| `GIGASEAL_ALLOW_DANDI` | `1` | `0` hides the “import from DANDI” box and its `/api/dandi/*` routes. |
+| `GIGASEAL_DANDI_API_URL` | `https://api.dandiarchive.org/api` | DANDI API base (e.g. the sandbox instance). |
+| `GIGASEAL_DANDI_MAX_CONCURRENT` | `2` | Simultaneous DANDI downloads; more get HTTP 429. |
 
 ## Defense layers (all enabled by `PROFILE=public`)
 
 1. **Session quota** — 5 files × 50 MB enforced in [`session.py`](../../gigaseal/webViz/analysis_web/session.py).
 2. **Concurrency cap** — 2 simultaneous jobs ([`jobs.py`](../../gigaseal/webViz/analysis_web/jobs.py)); finished jobs expire with the session TTL.
-3. **Rate limit** — 20 req/min/session on upload / job-submit via `flask-limiter`.
+3. **Rate limit** — 20 req/min/session on upload / job-submit / DANDI routes via `flask-limiter`.
+4. **DANDI import** ([`dandi.py`](../../gigaseal/webViz/analysis_web/dandi.py)) — the server never
+   fetches a user-supplied URL: links are parsed into validated DANDI ids and every request is
+   built against the DANDI API; downloads only go to the `dandiarchive` S3 bucket. Size and
+   file-count quotas are checked before downloading, and imported files must contain readable
+   icephys sweeps. The host needs outbound HTTPS to `api.dandiarchive.org` and
+   `dandiarchive.s3.amazonaws.com`.
 
 ## Smoke-test locally before deploying
 
@@ -52,4 +61,5 @@ Optional variables:
 docker build -t gigaseal-web .
 docker run --rm -p 8000:8000 -e GIGASEAL_SECRET_KEY=dev gigaseal-web
 # open http://localhost:8000, click "load demo data", pick a preset, "run all files"
+# DANDI: paste 000020 into "import public data from DANDI", fetch, add a file
 ```
