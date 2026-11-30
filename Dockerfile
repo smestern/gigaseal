@@ -21,6 +21,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=8000 \
     WEB_THREADS=8
 
+# Allocate anything over 1 MB with mmap so freed sweep arrays go straight back to the
+# OS. glibc's default threshold grows to 32 MB, after which large arrays come from the
+# heap and stay counted against the container after they are freed.
+ENV MALLOC_MMAP_THRESHOLD_=1048576
+
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
         build-essential libhdf5-dev curl \
