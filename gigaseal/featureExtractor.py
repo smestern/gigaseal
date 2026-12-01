@@ -39,7 +39,7 @@ logger.info('Feature extractor loaded')
 IC1_SPECIFIC_FUNCTIONS = True
 
 #default parameters for PVN-CRH cells @ 10kHz, should be tuned for other cell types and acquisition rates
-DEFAULT_DICT = {'filter': 0, # lowpass filter frequency in Hz (for the allen inst. filter)
+DEFAULT_DICT = {'filter': 0, # ipfx low-pass (Bessel) cutoff in kHz, 0 = off; skipped for files sampled at <= 2x the cutoff
                 'dv_cutoff': 7.0, # min dV/dt to consider a spike (mV/ms)
                 'start': 0.0, # time to start looking for spikes (s)
                 'end': 0.0, # time to stop looking for spikes (s), if 0 will be set to end of sweep
@@ -48,8 +48,33 @@ DEFAULT_DICT = {'filter': 0, # lowpass filter frequency in Hz (for the allen ins
                 'min_peak': -10.0, # min voltage at spike peak (mV)
                 'stim_find': True, # if True will try to find the stimulation time from the current trace
                 'thresh_frac': 0.2, # fraction of spike height to use for threshold (0.0-1.0)
-                'bessel_filter': -1, # cutoff frequency of bessel filter, if -1 no filter will be applied
+                'bessel_filter': -1, # cutoff frequency of bessel filter in Hz, if -1 no filter will be applied
                 }
+
+
+def _sample_rate_hz(t):
+    """Sampling rate (Hz) of an evenly sampled time array in seconds, or None."""
+    if t is None or len(t) < 2:
+        return None
+    dt = float(t[1] - t[0])
+    return 1.0 / dt if dt > 0 else None
+
+
+def _usable_filter_khz(filter_khz, t):
+    """Return ``filter_khz`` if ipfx can apply it to data sampled at ``t``, else 0 (off).
+
+    ipfx's Bessel low-pass needs a cutoff below Nyquist and raises otherwise. Files
+    sampled at or below twice the cutoff (e.g. 10 kHz recordings with filter=10) are
+    already band-limited by the acquisition filter, so they are analysed unfiltered.
+    """
+    if not filter_khz:
+        return filter_khz
+    fs = _sample_rate_hz(t)
+    if fs is not None and filter_khz * 1e3 >= fs / 2:
+        logger.debug("filter %.3g kHz >= Nyquist of %.3g kHz data; analysing unfiltered",
+                     filter_khz, fs / 1e3)
+        return 0
+    return filter_khz
 
 #=== functional interface for programmatic use ===
 def analyze(x=None, y=None, c=None, file=None, param_dict=DEFAULT_DICT, return_summary_frames=False):
@@ -98,12 +123,18 @@ def analyze_sweep(x=None, y=None, c=None, param_dict=DEFAULT_DICT, bessel_filter
     if spikext_params['end'] is None or spikext_params['end'] <= 0:
         spikext_params['end'] = x[-1] if x is not None else None
 
+    # ipfx defaults to a 10 kHz filter when none is given; either way, drop it for
+    # data sampled too slowly to apply it (see _usable_filter_khz).
+    spikext_params['filter'] = _usable_filter_khz(spikext_params.get('filter', 10.0), x)
+
     spikext = feature_extractor.SpikeFeatureExtractor(**spikext_params)
     spiketxt = feature_extractor.SpikeTrainFeatureExtractor(start=spikext_params['start'], end=spikext_params['end'])  
     #if the user asks for a filter, apply it
     if bessel_filter is not None:
         if bessel_filter != -1:
-            y = filter_bessel(y, 1/10000, bessel_filter)
+            # filter_bessel takes the sampling rate in Hz. It used to get 1/10000 (a
+            # sample interval), so scipy rejected every cutoff and nothing was filtered.
+            y = filter_bessel(y, _sample_rate_hz(x), bessel_filter)
     if c.shape[0] < y.shape[0]:
                 c = np.hstack((c, np.full(y.shape[0] - c.shape[0], 0)))
     spike_in_sweep = spikext.process(x, y, c) #returns the default Dataframe Returned by ipfx
@@ -375,7 +406,7 @@ def _custom_sweepwise_features(sweepX, sweepY, sweepC, real_sweep_number, param_
         print('Fail to find sag or taum')
 
     try:
-        custom_features['baseline voltage' + real_sweep_number] = subt.baseline_voltage(sweepX, sweepY, start=0.1, filter_frequency=param_dict['filter'])
+        custom_features['baseline voltage' + real_sweep_number] = subt.baseline_voltage(sweepX, sweepY, start=0.1, filter_frequency=_usable_filter_khz(param_dict['filter'], sweepX))
     except:
         print('Fail to find baseline voltage')
     

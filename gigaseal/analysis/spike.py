@@ -40,9 +40,13 @@ class LegacySpikeAnalysis(AnalysisBase):
     thresh_frac : float
         Fraction of spike height for threshold.
     filter : int
-        Lowpass filter frequency (Hz) for ipfx (0 = off).
-    bessel_filter : int
-        Bessel filter cutoff (Hz). -1 = off.
+        ipfx low-pass (Bessel) cutoff in kHz; 0 = off (the desktop default,
+        kept so output matches the desktop spike finder). Skipped for files
+        sampled at or below twice the cutoff (e.g. 10 kHz recordings).
+    bessel_filter : float
+        Extra Bessel pre-filter cutoff (Hz) on the voltage; -1 = off. Defaults
+        to 9999 Hz, the desktop spike finder's default. Skipped for files
+        sampled at or below twice the cutoff (e.g. 10 kHz recordings).
     """
 
     name = "legacy_spike"
@@ -59,7 +63,7 @@ class LegacySpikeAnalysis(AnalysisBase):
     min_peak: float = -10.0
     thresh_frac: float = 0.2
     filter: int = 0
-    bessel_filter: int = -1
+    bessel_filter: float = 9999.0
 
     def analyze(self, x, y, c, **kwargs) -> dict:
         """
@@ -80,9 +84,11 @@ class LegacySpikeAnalysis(AnalysisBase):
             "min_peak": self.min_peak,
             "thresh_frac": self.thresh_frac,
             "filter": self.filter,
+            # analyze() pops this and hands it to analyze_sweep (-1 = off)
+            "bessel_filter": self.bessel_filter,
         }
 
-        
+
 
         if param_dict["end"] == 0.0:
             param_dict["end"] = float(x[0, -1]) #presumably the sweeps are the same length, which are like (1, N) arrays, so we can just take the first one to get the length
@@ -133,10 +139,13 @@ class SpikeAnalysis(AnalysisBase):
         Min absolute voltage (mV) at spike peak.
     thresh_frac : float
         Fraction of spike height for threshold.
-    filter : int
-        Lowpass filter frequency (Hz) for ipfx (0 = off).
+    filter : float
+        ipfx low-pass (Bessel) cutoff in kHz; 0 = off. Skipped for files
+        sampled at or below twice the cutoff (e.g. 10 kHz recordings), which
+        the acquisition hardware has already band-limited. Unfiltered
+        high-rate data (e.g. 50 kHz) splits spikes on noise and is ~15x slower.
     bessel_filter : int
-        Bessel filter cutoff (Hz). -1 = off.
+        Extra Bessel pre-filter cutoff (Hz) on the voltage. -1 = off.
     """
 
     name = "spike"
@@ -151,7 +160,7 @@ class SpikeAnalysis(AnalysisBase):
     min_height: float = 2.0
     min_peak: float = -10.0
     thresh_frac: float = 0.2
-    filter: int = 0
+    filter: float = 10.0
     bessel_filter: int = -1
 
     # ---- Summary-sheet configuration ---------------------------------
