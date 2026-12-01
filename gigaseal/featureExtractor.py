@@ -24,6 +24,8 @@ import logging
 from .loadFile import loadFile, loadABF
 from .dataset import cellData
 from .patchUtils import plotabf, load_protocols, find_non_zero_range, filter_bessel, parse_user_input, sweepNumber_to_real_sweep_number, df_select_by_col, build_running_bin
+from .patchUtils import (sample_rate_hz as _sample_rate_hz, lowpass_applies as _lowpass_applies,
+                         LOWPASS_MAX_NYQUIST_FRACTION)
 from .patch_subthres import exp_decay_factor, membrane_resistance, mem_cap, mem_cap_alt, \
     rmp_mode, compute_sag, exp_decay_factor_alt, exp_growth_factor, determine_subt,  subthres_allen, exp_rm_factor, ladder_rm, \
     mem_resist_alt
@@ -39,7 +41,7 @@ logger.info('Feature extractor loaded')
 IC1_SPECIFIC_FUNCTIONS = True
 
 #default parameters for PVN-CRH cells @ 10kHz, should be tuned for other cell types and acquisition rates
-DEFAULT_DICT = {'filter': 0, # ipfx low-pass (Bessel) cutoff in kHz, 0 = off; skipped for files sampled at <= 2x the cutoff
+DEFAULT_DICT = {'filter': 0, # ipfx low-pass (Bessel) cutoff in kHz, 0 = off; skipped unless the file is sampled faster than ~2.2x the cutoff
                 'dv_cutoff': 7.0, # min dV/dt to consider a spike (mV/ms)
                 'start': 0.0, # time to start looking for spikes (s)
                 'end': 0.0, # time to stop looking for spikes (s), if 0 will be set to end of sweep
@@ -48,33 +50,88 @@ DEFAULT_DICT = {'filter': 0, # ipfx low-pass (Bessel) cutoff in kHz, 0 = off; sk
                 'min_peak': -10.0, # min voltage at spike peak (mV)
                 'stim_find': True, # if True will try to find the stimulation time from the current trace
                 'thresh_frac': 0.2, # fraction of spike height to use for threshold (0.0-1.0)
-                'bessel_filter': -1, # cutoff frequency of bessel filter in Hz, if -1 no filter will be applied
+                'bessel_filter': -1, # older name for 'filter', in Hz; -1 = not set. If both are set the lower cutoff is used
                 }
 
 
-def _sample_rate_hz(t):
-    """Sampling rate (Hz) of an evenly sampled time array in seconds, or None."""
-    if t is None or len(t) < 2:
-        return None
-    dt = float(t[1] - t[0])
-    return 1.0 / dt if dt > 0 else None
+def _lowpass_khz(filter_khz, bessel_hz):
+    """The single spike-detection low-pass cutoff (kHz).
+
+    ``filter`` (kHz) is ipfx's setting; ``bessel_filter`` (Hz) is the desktop GUI's
+    older name for the same thing. Values that are None, 0 or -1 are off; if both are
+    set, the lower cutoff wins (the old code ran both filters, so the lower one set
+    the bandwidth).
+    """
+    cutoffs = [c for c in (filter_khz, bessel_hz / 1e3 if bessel_hz else None)
+               if c is not None and c > 0]
+    return min(cutoffs) if cutoffs else 0
 
 
 def _usable_filter_khz(filter_khz, t):
-    """Return ``filter_khz`` if ipfx can apply it to data sampled at ``t``, else 0 (off).
+    """Return ``filter_khz`` if it should be applied to data sampled at ``t``, else 0 (off).
 
-    ipfx's Bessel low-pass needs a cutoff below Nyquist and raises otherwise. Files
-    sampled at or below twice the cutoff (e.g. 10 kHz recordings with filter=10) are
-    already band-limited by the acquisition filter, so they are analysed unfiltered.
+    ipfx's Bessel low-pass raises at or above Nyquist and rings just below it, so
+    cutoffs at or above 90% of Nyquist (``patchUtils.LOWPASS_MAX_NYQUIST_FRACTION``)
+    are dropped: e.g. 10 or 20 kHz recordings with filter=10, which the acquisition
+    hardware has already band-limited, are analysed unfiltered.
     """
     if not filter_khz:
         return filter_khz
     fs = _sample_rate_hz(t)
-    if fs is not None and filter_khz * 1e3 >= fs / 2:
-        logger.debug("filter %.3g kHz >= Nyquist of %.3g kHz data; analysing unfiltered",
-                     filter_khz, fs / 1e3)
+    if fs is not None and not _lowpass_applies(filter_khz * 1e3, fs):
+        logger.debug("filter %.3g kHz >= 90%% of Nyquist for %.3g kHz data; analysing "
+                     "unfiltered", filter_khz, fs / 1e3)
         return 0
     return filter_khz
+
+
+def lowpass_decision(t, filter_khz, bessel_hz=None, name=None, log=True):
+    """Decide, and report, the spike-detection low-pass for one recording.
+
+    ``t`` is one sweep's time array (s); ``filter_khz`` / ``bessel_hz`` are the two
+    names for the cutoff (see ``_lowpass_khz``). Returns a dict with
+    ``sample_rate_khz``, ``lowpass_khz`` (the cutoff actually applied to dV/dt, 0 when
+    unfiltered) and a human-readable ``message``. With ``log=True`` the message is
+    logged at WARNING when a requested filter is skipped because the recording is
+    sampled too slowly for it, and at INFO otherwise. Every message ends by telling
+    the user which setting changes the filter or turns it off.
+    """
+    requested = _lowpass_khz(filter_khz, bessel_hz)
+    applied = _usable_filter_khz(requested, t)
+    fs = _sample_rate_hz(t)
+    who = f"{name}: " if name else ""
+    rate = f"sampled at {fs / 1e3:g} kHz" if fs else "sample rate unknown"
+    # The settings that are on (see _lowpass_khz); the hint names only these.
+    filter_on = filter_khz is not None and filter_khz > 0
+    bessel_on = bool(bessel_hz) and bessel_hz > 0
+    # The highest cutoff that is applied to this file (cutoffs must be below it).
+    limit_hz = LOWPASS_MAX_NYQUIST_FRACTION * fs / 2 if fs else None
+    if applied:
+        level = logging.INFO
+        names = [n for n, on in (("filter (kHz)", filter_on), ("bessel_filter (Hz)", bessel_on)) if on]
+        offs = [o for o, on in (("filter to 0", filter_on), ("bessel_filter to -1", bessel_on)) if on]
+        change = " or ".join(names) + (", whichever is lower is used" if len(names) > 1 else "")
+        message = (f"{who}{rate}; low-pass filtering dV/dt at {applied:g} kHz for spike "
+                   "detection (voltages are measured on the unfiltered trace). "
+                   f"To change the cutoff set {change}; to turn it off set {' and '.join(offs)}.")
+    elif requested:
+        level = logging.WARNING
+        lower = [o for o, on in ((f"filter below {limit_hz / 1e3:g} kHz", filter_on),
+                                 (f"bessel_filter below {limit_hz:g} Hz", bessel_on)) if on]
+        message = (f"{who}{rate}; requested {requested:g} kHz low-pass skipped because it is "
+                   f"at or above {LOWPASS_MAX_NYQUIST_FRACTION:.0%} of Nyquist "
+                   f"({fs / 2e3:g} kHz), so spike detection is unfiltered. "
+                   f"To filter this file anyway, set {' or '.join(lower)}.")
+    else:
+        level = logging.INFO
+        below = f" to a cutoff below {limit_hz / 1e3:g} kHz" if limit_hz else ""
+        message = (f"{who}{rate}; no low-pass filter set, so spike detection is unfiltered. "
+                   f"To add one, set filter (kHz) or bessel_filter (Hz){below}.")
+    if log:
+        logger.log(level, message)
+    return {"sample_rate_khz": round(fs / 1e3, 3) if fs else float("nan"),
+            "lowpass_khz": float(applied or 0.0),
+            "message": message}
 
 #=== functional interface for programmatic use ===
 def analyze(x=None, y=None, c=None, file=None, param_dict=DEFAULT_DICT, return_summary_frames=False):
@@ -106,7 +163,7 @@ def analyze_sweep(x=None, y=None, c=None, param_dict=DEFAULT_DICT, bessel_filter
         y (np.array): The voltage array of the sweep (1d array)
         c (np.array): The current array of the sweep (1d array)
         param_dict (dict): The dictionary of parameters that will be passed to the feature extractor. defaults to the default_dict
-        bessel_filter (int): The cutoff frequency of the bessel filter. If -1, no filter will be applied. Defaults to None.
+        bessel_filter (float): Low-pass cutoff in Hz; the older name for param_dict['filter'] (kHz). None or -1 = not set. If both are set the lower cutoff is used.
     Returns:
         spike_in_sweep (pd.DataFrame): The dataframe that contains the standard ipfx features for the sweep
         spike_train (pd.DataFrame): The dataframe that contains the standard ipfx features for the consecutive spikes in the sweep
@@ -123,18 +180,16 @@ def analyze_sweep(x=None, y=None, c=None, param_dict=DEFAULT_DICT, bessel_filter
     if spikext_params['end'] is None or spikext_params['end'] <= 0:
         spikext_params['end'] = x[-1] if x is not None else None
 
-    # ipfx defaults to a 10 kHz filter when none is given; either way, drop it for
-    # data sampled too slowly to apply it (see _usable_filter_khz).
-    spikext_params['filter'] = _usable_filter_khz(spikext_params.get('filter', 10.0), x)
+    # One low-pass setting for spike detection: ipfx's `filter` (kHz), which filters
+    # dV/dt while voltages (threshold, peak, trough) are measured on the raw trace.
+    # `bessel_filter` (Hz) is folded into it (see _lowpass_khz); ipfx's default is
+    # 10 kHz when `filter` is absent. Data sampled too slowly for the cutoff is left
+    # unfiltered (see _usable_filter_khz).
+    spikext_params['filter'] = _usable_filter_khz(
+        _lowpass_khz(spikext_params.get('filter', 10.0), bessel_filter), x)
 
     spikext = feature_extractor.SpikeFeatureExtractor(**spikext_params)
-    spiketxt = feature_extractor.SpikeTrainFeatureExtractor(start=spikext_params['start'], end=spikext_params['end'])  
-    #if the user asks for a filter, apply it
-    if bessel_filter is not None:
-        if bessel_filter != -1:
-            # filter_bessel takes the sampling rate in Hz. It used to get 1/10000 (a
-            # sample interval), so scipy rejected every cutoff and nothing was filtered.
-            y = filter_bessel(y, _sample_rate_hz(x), bessel_filter)
+    spiketxt = feature_extractor.SpikeTrainFeatureExtractor(start=spikext_params['start'], end=spikext_params['end'])
     if c.shape[0] < y.shape[0]:
                 c = np.hstack((c, np.full(y.shape[0] - c.shape[0], 0)))
     spike_in_sweep = spikext.process(x, y, c) #returns the default Dataframe Returned by ipfx
@@ -182,6 +237,11 @@ def analyze_sweepset(x=None, y=None, c=None, file=None, sweeplist=None, param_di
         bessel_filter = param_dict.pop('bessel_filter')
     else:
         bessel_filter = None
+    # Decide the spike-detection low-pass once for this recording and report it
+    # (analyze_sweep applies the same rule to each sweep). Array input has no file
+    # name to report, so its caller logs instead (e.g. the legacy_spike module).
+    lowpass = lowpass_decision(x[0], param_dict.get('filter', 10.0), bessel_filter,
+                               name=data.name, log=bool(data.filePath))
 
 
     if stim_find:
@@ -223,6 +283,9 @@ def analyze_sweepset(x=None, y=None, c=None, file=None, sweeplist=None, param_di
     #compute some final features, here we need all the sweeps etc, so these are computed after the sweepwise features
     temp_spike_df = _custom_full_features(x, y, c, param_dict, temp_spike_df)
     temp_spike_df, df, temp_running_bin = _build_full_df(data, temp_spike_df, df, temp_running_bin, sweepcount)
+    # Record the low-pass actually used so exported results show it.
+    temp_spike_df['sample_rate_khz'] = lowpass['sample_rate_khz']
+    temp_spike_df['lowpass_khz'] = lowpass['lowpass_khz']
     
     return temp_spike_df, df, temp_running_bin
 

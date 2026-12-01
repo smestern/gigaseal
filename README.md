@@ -97,8 +97,35 @@ Key parameters for spike detection:
 | `min_height` | 2.0 | Minimum spike height (mV) |
 | `min_peak` | -10.0 | Minimum voltage at spike peak (mV) |
 | `max_interval` | 0.005 | Max interval between peaks (s) |
-| `bessel_filter` | -1 | Bessel filter cutoff Hz (-1 = disabled) |
+| `filter` | 0 (`spike` module: 10, `legacy_spike`: 9.999) | Low-pass cutoff for spike detection, **kHz** (0 = off), applied by ipfx to dV/dt; voltages are measured on the raw trace. Skipped unless the file is sampled faster than ~2.2× the cutoff |
+| `bessel_filter` | -1 (desktop GUI: 9999) | Older name for `filter`, in **Hz** (-1 = not set). If both are set the lower cutoff is used |
 | `thresh_frac` | 0.2 | Fraction of spike height for threshold |
+
+### Spike-detection low-pass
+
+Every recording reports the low-pass it was analysed with: one log line (a
+warning when a requested filter had to be skipped), a note with the web app's
+job results, and `sample_rate_khz` / `lowpass_khz` columns in the output
+(`lowpass_khz` = 0 means unfiltered). The note also says which setting to
+change.
+
+The cutoff has to be below 90% of the file's Nyquist frequency, otherwise the
+filter is skipped and the file is analysed unfiltered. With the default 10 kHz,
+files sampled at 10 or 20 kHz run unfiltered and files sampled at 25 kHz or
+faster are filtered.
+
+| To… | Web app (`spike`, `legacy_spike`) | Desktop GUI |
+|---|---|---|
+| change the cutoff | set `filter` (kHz) | type it in the *Bessel Filter (Hz)* box |
+| turn it off | `filter` = 0 | *Bessel Filter* = -1 |
+| filter a slowly sampled file anyway | `filter` below 0.45 × the sample rate, e.g. < 4.5 kHz for 10 kHz data | same, in Hz (e.g. < 4500 Hz) |
+
+Either way the filter is ipfx's own: the desktop box is just the same cutoff in
+Hz. `bessel_filter` (Hz) still works as a parameter for older parameter sets;
+if both it and `filter` are set, the lower cutoff is used, so turning the
+filter off means setting both to off. From Python, pass the same names when
+creating the module (`SpikeAnalysis(filter=0)`) or in `param_dict` for the
+legacy `featureExtractor` functions.
 
 ## Project Structure
 

@@ -7,6 +7,7 @@ to existing, well-tested code.
 
 import copy
 import logging
+import os
 import numpy as np
 import pandas as pd
 
@@ -39,14 +40,15 @@ class LegacySpikeAnalysis(AnalysisBase):
         Min absolute voltage (mV) at spike peak.
     thresh_frac : float
         Fraction of spike height for threshold.
-    filter : int
-        ipfx low-pass (Bessel) cutoff in kHz; 0 = off (the desktop default,
-        kept so output matches the desktop spike finder). Skipped for files
-        sampled at or below twice the cutoff (e.g. 10 kHz recordings).
+    filter : float
+        ipfx low-pass (Bessel) cutoff in kHz, applied to dV/dt for spike
+        detection; 0 = off. Defaults to 9.999 kHz, the desktop spike finder's
+        9999 Hz "Bessel Filter" default, so output matches the desktop app
+        exactly. Skipped unless the file is sampled faster than ~2.2x the
+        cutoff (e.g. 10 kHz recordings).
     bessel_filter : float
-        Extra Bessel pre-filter cutoff (Hz) on the voltage; -1 = off. Defaults
-        to 9999 Hz, the desktop spike finder's default. Skipped for files
-        sampled at or below twice the cutoff (e.g. 10 kHz recordings).
+        Older name for ``filter``, in Hz; -1 = not set. Kept so older
+        parameter sets still work. If both are set the lower cutoff is used.
     """
 
     name = "legacy_spike"
@@ -62,8 +64,8 @@ class LegacySpikeAnalysis(AnalysisBase):
     min_height: float = 2.0
     min_peak: float = -10.0
     thresh_frac: float = 0.2
-    filter: int = 0
-    bessel_filter: float = 9999.0
+    filter: float = 9.999
+    bessel_filter: float = -1
 
     def analyze(self, x, y, c, **kwargs) -> dict:
         """
@@ -72,7 +74,7 @@ class LegacySpikeAnalysis(AnalysisBase):
         Returns a flat dict of spike features.  If no spikes are found,
         returns ``{"spike_count": 0}``.
         """
-        from ..featureExtractor import analyze, save_data_frames
+        from ..featureExtractor import analyze, save_data_frames, lowpass_decision
 
         # Build ipfx-compatible param_dict from our class attributes
         param_dict = {
@@ -113,6 +115,14 @@ class LegacySpikeAnalysis(AnalysisBase):
         # Extra table -> its own "Running Bin" sheet, merged across files by run_batch.
         if isinstance(df_running_bin, pd.DataFrame) and not df_running_bin.empty:
             result["_sheets"] = {"Running Bin": df_running_bin}
+
+        # analyze() added the sample_rate_khz / lowpass_khz columns; log the
+        # spike-detection low-pass under the real file name and show it to the user
+        # with the job's results.
+        file_path = kwargs.get("file_path")
+        lowpass = lowpass_decision(x[0], self.filter, self.bessel_filter,
+                                   name=os.path.basename(file_path) if file_path else None)
+        result["_warnings"] = [lowpass["message"]]
         return result
 
 class SpikeAnalysis(AnalysisBase):
@@ -140,12 +150,14 @@ class SpikeAnalysis(AnalysisBase):
     thresh_frac : float
         Fraction of spike height for threshold.
     filter : float
-        ipfx low-pass (Bessel) cutoff in kHz; 0 = off. Skipped for files
-        sampled at or below twice the cutoff (e.g. 10 kHz recordings), which
-        the acquisition hardware has already band-limited. Unfiltered
-        high-rate data (e.g. 50 kHz) splits spikes on noise and is ~15x slower.
+        ipfx low-pass (Bessel) cutoff in kHz; 0 = off. Skipped unless the
+        file is sampled faster than ~2.2x the cutoff (e.g. 10 and 20 kHz
+        recordings), which the acquisition hardware has already band-limited.
+        Unfiltered high-rate data (e.g. 50 kHz) splits spikes on noise and is
+        ~15x slower, so turn it off (``filter=0``) only when you need to.
     bessel_filter : int
-        Extra Bessel pre-filter cutoff (Hz) on the voltage. -1 = off.
+        Older name for ``filter``, in Hz; -1 = not set. If both are set the
+        lower cutoff is used.
     """
 
     name = "spike"
@@ -195,7 +207,7 @@ class SpikeAnalysis(AnalysisBase):
         Returns a flat dict of spike features.  If no spikes are found,
         returns ``{"spike_count": 0}``.
         """
-        from ..featureExtractor import analyze_sweep
+        from ..featureExtractor import analyze_sweep, lowpass_decision
 
         # Build ipfx-compatible param_dict from our class attributes
         param_dict = {
@@ -231,5 +243,18 @@ class SpikeAnalysis(AnalysisBase):
         if isinstance(spike_train, dict):
             for key, val in spike_train.items():
                 result[f"train_{key}"] = val
+
+        # Report the spike-detection low-pass: a column on every sweep, and one log
+        # line plus one user-facing note per recording (on its first sweep).
+        file_path = kwargs.get("file_path")
+        recording = (file_path, id(kwargs.get("celldata")))
+        first_sweep = recording != getattr(self, "_lowpass_reported_for", None)
+        lowpass = lowpass_decision(x, self.filter, bessel, log=first_sweep,
+                                   name=os.path.basename(file_path) if file_path else None)
+        result["sample_rate_khz"] = lowpass["sample_rate_khz"]
+        result["lowpass_khz"] = lowpass["lowpass_khz"]
+        if first_sweep:
+            self._lowpass_reported_for = recording
+            result["_warnings"] = [lowpass["message"]]
 
         return result

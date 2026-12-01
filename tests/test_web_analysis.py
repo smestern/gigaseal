@@ -446,3 +446,16 @@ def test_nwb_job_rows_per_protocol(nwb_upload):
         f"/api/jobs/{job['job_id']}/sheets/{summary['name']}"
     ).get_json()["rows"]
     assert [r["protocol"] for r in rows] == ["Short Pulse"]
+
+
+@pytest.mark.skipif(not DEMO_ABF.is_file(), reason="bundled demo ABF missing")
+def test_spike_job_tells_user_about_lowpass(lab_app):
+    """The low-pass used for spike detection is shown with the job's results."""
+    client = lab_app.test_client()
+    _upload_demo(client)
+    job = _run_job(client, {"preset": "spike_features"})
+
+    notes = [w for w in job["warnings"] if "low-pass" in w]
+    assert len(notes) == 1
+    assert notes[0].startswith(
+        "spike: demo_data_1.abf: sampled at 50 kHz; low-pass filtering dV/dt at 10 kHz")

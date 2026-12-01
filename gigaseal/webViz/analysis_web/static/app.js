@@ -795,9 +795,14 @@ function renderWarnings(job) {
   const box = $("#job-warnings");
   const warnings = job.warnings || [];
   box.hidden = !warnings.length;
+  // Open the list when it first appears (or grows) if it is short, so notes such
+  // as the spike-detection filter used per file are seen without a click.
+  const changed = box.dataset.count !== String(warnings.length);
+  box.dataset.count = String(warnings.length);
   if (!warnings.length) return;
+  if (changed) box.open = warnings.length <= 5;
   box.querySelector("summary").textContent =
-    `${warnings.length} warning${warnings.length > 1 ? "s" : ""} during analysis`;
+    `${warnings.length} analysis note${warnings.length > 1 ? "s" : ""}`;
   box.querySelector("ul").innerHTML =
     warnings.map((w) => `<li>${esc(w)}</li>`).join("");
 }

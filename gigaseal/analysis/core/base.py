@@ -157,6 +157,11 @@ class AnalysisBase:
             ``file`` column (and ``sweep_number`` in per_sweep mode), and
             stores it on :attr:`AnalysisResult.sheets`, where it is merged
             across files by ``run_batch`` and exported as its own sheet.
+
+            The reserved key ``"_warnings"`` may hold a message (or list of
+            messages) for the user; the framework moves them onto
+            :attr:`AnalysisResult.warnings`, which the web app shows with the
+            job's results.
         """
         raise NotImplementedError(
             f"{type(self).__name__} must implement analyze()"
@@ -272,6 +277,7 @@ class AnalysisBase:
                     out = {"result": out}
 
             self._absorb_sheets(out, result, sweep_number=sweep_idx)
+            self._absorb_warnings(out, result)
             out["sweep_number"] = sweep_idx
             result.sweep_results.append(out)
 
@@ -305,6 +311,7 @@ class AnalysisBase:
 
         if isinstance(out, dict):
             self._absorb_sheets(out, result)
+            self._absorb_warnings(out, result)
             result.data = out
         elif isinstance(out, pd.DataFrame):
             result.data = out.to_dict(orient="list")
@@ -312,6 +319,15 @@ class AnalysisBase:
             result.data = {"result": out}
 
         return result
+
+    @staticmethod
+    def _absorb_warnings(out: dict, result: AnalysisResult) -> None:
+        """Move the reserved ``"_warnings"`` entry of *out* onto ``result.warnings``."""
+        messages = out.pop("_warnings", None)
+        if not messages:
+            return
+        for message in [messages] if isinstance(messages, str) else messages:
+            result.add_warning(str(message))
 
     @staticmethod
     def _absorb_sheets(out: dict, result: AnalysisResult, sweep_number=None) -> None:

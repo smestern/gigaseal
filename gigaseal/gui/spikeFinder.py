@@ -40,7 +40,7 @@ print("Loaded external libraries")
 from gigaseal.featureExtractor import save_data_frames, save_subthres_data, \
 process_file, analyze_subthres, preprocess_abf_subthreshold, determine_rejected_spikes
 from gigaseal.patch_subthres import exp_decay_2p
-from gigaseal.patchUtils import sweepNumber_to_real_sweep_number
+from gigaseal.patchUtils import sweepNumber_to_real_sweep_number, lowpass_bessel, LOWPASS_MAX_NYQUIST_FRACTION
 
 
 # Import the custom analysis modules
@@ -365,8 +365,10 @@ class analysis_gui(object):
             self._plot_matplotlib()
         
     def filter_abf(self, abf):
-        #check if the filter is below the nyquist frequency
-        if float(self.bessel.text()) > abf.dataRate/2:
+        if self.bessel.text() == "" or float(self.bessel.text()) < 0:
+            return abf
+        #check if the filter is below the nyquist frequency (scipy needs cutoff < fs/2)
+        if float(self.bessel.text()) >= abf.dataRate/2:
             #create a popup ask the user if they want to adjust the filter or continue
             pop = QtWidgets.QMessageBox()
             pop.setText("The filter is above the nyquist frequency, do you want to adjust the filter? Otherwise no filter will be applied.")
@@ -376,14 +378,13 @@ class analysis_gui(object):
             if ret == QtWidgets.QMessageBox.No:
                 return abf
             else:
-                self.bessel.setValue(float(abf.dataRate/2)-1)
+                # Highest cutoff that is still applied (cutoffs >= 90% of Nyquist are
+                # skipped; see patchUtils.LOWPASS_MAX_NYQUIST_FRACTION).
+                self.bessel.setValue(float(int(LOWPASS_MAX_NYQUIST_FRACTION * abf.dataRate / 2) - 1))
 
-        #filter the abf with 5 khz lowpass
-        if self.bessel.text() == "" or float(self.bessel.text()) < 0:
-            return abf
-        
-        b, a = signal.bessel(4, float(self.bessel.text()), 'low', norm='phase', fs=abf.dataRate)
-        abf.data = signal.filtfilt(b, a, abf.data)
+        # Same filter the analysis uses for this setting (display only; spike
+        # detection applies it to dV/dt through ipfx's `filter`).
+        abf.data = lowpass_bessel(abf.data, float(self.bessel.text()), fs=abf.dataRate)
         return abf
 
     def run_indiv_analysis(self):

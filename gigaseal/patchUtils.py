@@ -184,26 +184,71 @@ def find_hyperpolarization_segment(dataT, dataI, lowerlim, upperlim):
     return downwardinfl, upwardinfl
 
 
+def sample_rate_hz(t):
+    """Sampling rate (Hz) of an evenly sampled time array in seconds, or None."""
+    if t is None or len(t) < 2:
+        return None
+    dt = float(t[1] - t[0])
+    return 1.0 / dt if dt > 0 else None
+
+
+# Low-pass cutoffs at or above this fraction of Nyquist are treated as "no filter".
+# Such a filter barely changes the data (the acquisition hardware's anti-alias filter
+# has already removed that band), and just below Nyquist the digital Bessel's poles
+# sit on the unit circle: at 99.99% of Nyquist it rings, adding false dV/dt crossings
+# (8 extra "spikes" on 15 sweeps of 20 kHz data with the desktop's 9999 Hz default).
+LOWPASS_MAX_NYQUIST_FRACTION = 0.9
+
+
+def lowpass_applies(cutoff_hz, fs):
+    """True if a ``cutoff_hz`` low-pass should be applied to data sampled at ``fs`` Hz."""
+    return (cutoff_hz is not None and cutoff_hz > 0
+            and cutoff_hz < LOWPASS_MAX_NYQUIST_FRACTION * fs / 2)
+
+
+def lowpass_bessel(v, cutoff_hz, *, fs=None, t=None, order=4, axis=-1):
+    """Zero-phase low-pass Bessel filter (``norm='phase'``, run forward and backward).
+
+    Give the sampling rate as ``fs`` (Hz) or as the time array ``t`` (s); both are
+    keyword-only so a sample interval can't be passed where a rate is expected.
+    Returns ``v`` unchanged when the filter is off (``cutoff_hz`` None or <= 0) or when
+    the cutoff is at or above 90% of Nyquist (see ``LOWPASS_MAX_NYQUIST_FRACTION``):
+    e.g. a 10 or 20 kHz recording with a 10 kHz cutoff, which the acquisition
+    hardware has already band-limited.
+    """
+    if (fs is None) == (t is None):
+        raise TypeError("lowpass_bessel: pass exactly one of fs= (Hz) or t= (s)")
+    if cutoff_hz is None or cutoff_hz <= 0:
+        return v
+    if fs is None:
+        fs = sample_rate_hz(t)
+        if fs is None:
+            raise ValueError("lowpass_bessel: cannot infer the sampling rate from t")
+    if not np.isfinite(fs) or fs < 1:
+        raise ValueError(f"lowpass_bessel: fs={fs!r} Hz looks like a sample interval, "
+                         "not a sampling rate")
+    if not lowpass_applies(cutoff_hz, fs):
+        logger.warning("Bessel cutoff %.0f Hz is at or above 90%% of Nyquist (%.0f Hz) for "
+                       "%.1f kHz data; leaving it unfiltered", cutoff_hz, fs / 2, fs / 1e3)
+        return v
+    sos = signal.bessel(order, cutoff_hz, 'low', norm='phase', fs=fs, output='sos')
+    return signal.sosfiltfilt(sos, v, axis=axis)
+
+
 def filter_bessel(data_V, fs, cutoff):
-    """ Internal bessel filter function. This function is used to filter the data using a bessel filter.
-      The cutoff frequency is set to 5 kHz by default. If the cutoff frequency is lower than the critical frequency, the data is filtered. Otherwise, the data is returned unfiltered.
+    """4-pole zero-phase low-pass Bessel filter; see :func:`lowpass_bessel`.
+
     Parameters
     ----------
     data_V : np.ndarray
         The data to be filtered.
     fs : float
-        The sampling frequency of the data.
+        The sampling rate of the data in Hz (not the sample interval).
     cutoff : float
-        The cutoff frequency of the filter.
+        The cutoff frequency in Hz. The data is returned unfiltered if it is <= 0 or
+        at or above 90% of Nyquist (``0.45 * fs``).
     """
-    #filter the abf with 5 khz lowpass
-    #if the cutoff is lower than critical frequency, filter the data
-    try:
-        b, a = signal.bessel(4, cutoff, 'low', norm='phase', fs=fs)
-        dataV = signal.filtfilt(b, a, data_V)
-    except:
-        dataV = data_V
-    return dataV
+    return lowpass_bessel(data_V, cutoff, fs=fs)
 
 def parse_user_input(x=None, y=None, c=None, file=None):
     """ Try to parse the user input and return the parsed values. The user may pass in a single sweep, a list of sweeps, or a range of sweeps. or a file containing the sweeps. 
