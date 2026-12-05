@@ -167,7 +167,8 @@ def rm_decay_2p(t, Iinj, Rm, alphaFast, Re, alphaSlow, a):
     v = v * 1000#in Volts to mV
     return v
 
-def exp_growth_factor(dataT,dataV,dataI, alpha, end_index=1):
+@utils.debug_wrap
+def exp_growth_factor(dataT,dataV,dataI, alpha, end_index=1) -> tuple[float, float, float, float, float]:
     """ Fits a exponential 'growth' model to the voltage response data.
 
     Parameters

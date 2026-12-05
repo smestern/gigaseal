@@ -191,20 +191,7 @@ def exp_decay_factor(dataT,dataV,dataI, time_aft, abf_id='abf', plot=False, root
     ss_res_1p = np.sum(residuals_1p**2)
     ss_tot = np.sum((dataV[downwardinfl:end_index]-np.mean(dataV[downwardinfl:end_index]))**2)
     r_squared_2p = 1 - (ss_res_2p / ss_tot)
-    r_squared_1p = 1 - (ss_res_1p / ss_tot)
-    if plot == True: #Old school method of plotting the fit. Probably should not be done here, but it is useful for debugging, and we can always remove it later if we want to clean up the code.
-
-        plt.figure(2)
-        plt.clf()
-        plt.plot(t1, dataV[downwardinfl:end_index], label='Data')
-        plt.plot(t1, exp_decay_2p(t1, *curve), label='2 phase fit')
-        plt.plot(t1, exp_decay_1p(t1, curve[0], curve[3]/4, curve[2]) + np.abs(upperC - np.amax(exp_decay_1p(t1, curve[0], curve[3]/4, curve[2]))), label='Phase 1', zorder=9999)
-        plt.plot(t1, exp_decay_1p(t1, curve[0], curve[3], curve[4]) + np.abs(upperC - np.amax(exp_decay_1p(t1, curve[0], curve[3], curve[4]))), label='Phase 2')
-        plt.legend()
-        plt.title(abf_id)
-        plt.pause(3)
-        plt.savefig(root_fold+ '//cm_plots//' + abf_id+'.png')
-        #plt.close() 
+    r_squared_1p = 1 - (ss_res_1p / ss_tot) 
     tau1 = 1/curve[2] #the time constant of the fast decay is the inverse of the alpha parameter of the fast decay
     tau2 = 1/curve[4] #the time constant of the slow decay is the inverse of the alpha parameter of the slow decay
     tau_1p = 1/curve2[2] #the time constant of the one phase decay is the inverse of the alpha parameter of the one phase decay

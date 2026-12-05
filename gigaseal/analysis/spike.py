@@ -104,7 +104,7 @@ class LegacySpikeAnalysis(AnalysisBase):
 
         # Build output dict
         result = spike_df.to_dict(orient="list")
-        #should be a one item list so we need to pop up for the new formatting
+        # should be a one item list so we need to pop up for the new formatting
         for key in result.keys():
             if len(result[key]) == 1:
                 result[key] = result[key][0]
@@ -258,3 +258,5 @@ class SpikeAnalysis(AnalysisBase):
             result["_warnings"] = [lowpass["message"]]
 
         return result
+
+

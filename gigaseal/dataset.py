@@ -29,7 +29,7 @@ except ImportError:
 
 class cellData(object):
     """
-    A celldata object, that stores the data for a single cell, and allows for easy access to the data. This allows the data to be easily passed around and manipulated
+    A celldata object, that stores the data for a single cell.This allows the data to be easily passed around and manipulated
     The data is stored in the dataX, dataY, and dataC arrays, which are the stimulus, response, and command arrays respectively.
     The object follows pyABF conventions, where the dataX array is the time array, the dataY array is the response array, and the dataC array is the command array.
     One of file, or (dataX, dataY, dataC) must be provided. 
