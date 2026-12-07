@@ -226,6 +226,10 @@ _UNIT_ALIASES = {
 }
 _TO_MV = {"V": 1e3, "mV": 1.0, "uV": 1e-3, "µV": 1e-3}
 _TO_PA = {"A": 1e12, "mA": 1e9, "uA": 1e6, "µA": 1e6, "nA": 1e3, "pA": 1.0}
+#unit families as the DANDI atlas matches them (match_unit)
+_UNIT_ONTOLOGY = {'amp': ['amp', 'ampere', 'amps', 'amperes', 'A'],
+                  'volt': ['volt', 'v', 'volts', 'V'],
+                  'sec': ['sec', 's', 'second', 'seconds', 'secs', 'sec']}
 
 
 def _canonical_unit(unit):
@@ -246,6 +250,83 @@ def _ephys_scale(unit):
     return 1.0, canonical
 
 
+def _plausible_vm(v):
+    """True if v (mV) looks like a membrane potential trace: its floor (5th percentile, the resting/AHP
+    level, robust to sweeps that sit depolarized for most of the step) is physiological, it is bounded,
+    and not flat. Exact zeros are ignored, they are padding from aborted sweeps (QC handles those)."""
+    v = v[v != 0]
+    if v.size == 0:
+        return False
+    floor = np.percentile(v, 5)
+    return -150 < floor < -10 and np.max(v) < 150 and np.min(v) > -250 and np.ptp(v) > 0.5
+
+
+def _choose_volt_scale(v, conversion=None):
+    """Scale a response logged as volts to mV, picking how to apply the NWB conversion by plausibility.
+    The conversion attr is inconsistent across dandisets: sometimes a multiplier (per the NWB spec),
+    sometimes a divisor, sometimes bogus. loadNWB has already multiplied by it, so we try each
+    interpretation (with V, mV and uV units) and keep the first that looks like a membrane potential.
+    Returns (v_mV, description) or (None, reason)."""
+    try:
+        c = float(conversion)
+    except (TypeError, ValueError):
+        c = 1.0
+    if not np.isfinite(c) or c == 0:
+        c = 1.0
+    candidates = [("conversion as multiplier", 0)]
+    if c != 1.0:
+        candidates += [("conversion as divisor", -2), ("conversion ignored", -1)]
+    for name, power in candidates:
+        base = v * c**power
+        for unit_factor in (1e3, 1.0, 1e-3):
+            cand = base * unit_factor
+            if _plausible_vm(cand[::10]): #subsample, stats only
+                return cand, f"{name}, x{unit_factor:g}"
+    return None, "implausible voltage scale"
+
+
+def match_unit(unit, ontology=None):
+    """Unit family ("amp", "volt", "sec") of an NWB unit attr, by the DANDI atlas's substring match,
+    None if unrecognised. (Moved from protocol_detect, which re-exports it.)"""
+    ontology = _UNIT_ONTOLOGY if ontology is None else ontology
+    #unit should be a string, if its bytes or something else, convert it to a string
+    if isinstance(unit, bytes) or isinstance(unit, np.bytes_):
+        unit = unit.decode('utf-8')
+    elif isinstance(unit, str) != True:
+        unit = str(unit)
+    #this function will take a unit and return the unit ontology
+    for unit_name in ontology:
+        check = [unit.upper() in x.upper() for x in ontology[unit_name]]
+        if np.any(check):
+            return unit_name
+    return None
+
+
+def clamp_mode_for_unit(stim_unit):
+    """Clamp mode of an NWB sweep from its command's unit attr, as the DANDI atlas decides it:
+    "CurrentClamp" for an amp unit, "VoltageClamp" for a volt unit, None otherwise."""
+    return {"amp": "CurrentClamp", "volt": "VoltageClamp"}.get(match_unit(stim_unit))
+
+
+def _atlas_current_clamp_scale(v, i, resp_dict):
+    """mV / pA for a current clamp sweep, exactly as the DANDI atlas trace source does it
+    (protocol_detect._iter_current_clamp_traces); v and i are data * conversion + offset in
+    the file's units. A volt-unit response is scaled with _choose_volt_scale, a current that
+    stays within +-0.1 is taken as amperes. Returns (v, i, how); v is None if no voltage
+    scale is plausible (the atlas skips such sweeps)."""
+    how = "as stored"
+    if match_unit(resp_dict.get("unit")) == "volt":
+        #the atlas picks the scale on the trace with NaNs zeroed; keep the NaNs in what we return
+        nans = np.isnan(v)
+        v, how = _choose_volt_scale(np.nan_to_num(v), resp_dict.get("conversion"))
+        if v is not None and nans.any():
+            v[nans] = np.nan
+    #if the sweep i is in amps, convert to pA
+    if np.nanmax(i, initial=0) < 0.1 and np.nanmin(i, initial=0) > -0.1:
+        i = i*1000000000000
+    return v, i, how
+
+
 _SWEEP_LABELS = {"mV": "Membrane Potential (mV)", "pA": "Clamp Current (pA)"}
 _COMMAND_LABELS = {"pA": "Applied Current (pA)", "mV": "Applied Voltage (mV)"}
 
@@ -260,8 +341,16 @@ class nwbFile(object):
         protocols: every protocol in the file, in recording order (independent of the selection)
         fileSweepProtocols / fileSweepNumbers: protocol / sweep_number of every sweep in the file
         sweepProtocols / sweepNumbers / sweepRates: per loaded sweep, parallel to dataY
+        sweepClampModes: per loaded sweep, "CurrentClamp" / "VoltageClamp" from the command's
+            unit as the DANDI atlas reads it (match_unit), None if it is neither
         sweepMetadata: per loaded sweep, dict(resp_dict, stim_dict, protocol, sweep_number,
-            resp_key, stim_key, resp_unit, stim_unit)
+            resp_key, stim_key, resp_unit, stim_unit, clamp_mode); with scale_units,
+            current clamp sweeps also carry scaling, how the voltage was brought to mV ("implausible voltage scale" if
+            no reading looked like a membrane potential: the atlas skips those sweeps)
+
+    With scale_units, current clamp sweeps are scaled exactly as the DANDI atlas does it
+    (_atlas_current_clamp_scale), which copes with dandisets that label mV / pA data as volts /
+    amperes or carry a bogus conversion; other sweeps are scaled by their unit label.
     """
 
     def __init__(self, file_path, load_into_mem=True, protocol=None, scale_units=False):
@@ -286,6 +375,7 @@ class nwbFile(object):
             dataC = []
             self.sweepRates = []
             self.sweepMetadata = []
+            self.sweepClampModes = []
             for ref in index_to_use:
                 resp, stim_series = acq[ref.resp_key], stim[ref.stim_key]
                 sweep_dict_resp = dict(resp.attrs.items())
@@ -300,14 +390,27 @@ class nwbFile(object):
                     log.warning(f"{file_path} {ref.stim_key}: unknown stimulus unit {stim_unit!r}, left unscaled")
                 rate = _sweep_rate(resp, stim_series)
                 self.sweepRates.append(rate)
-                self.sweepMetadata.append(dict(resp_dict=sweep_dict_resp, stim_dict=sweep_dict_stim,
-                                               protocol=ref.protocol, sweep_number=ref.sweep_number,
-                                               resp_key=ref.resp_key, stim_key=ref.stim_key,
-                                               resp_unit=resp_unit, stim_unit=stim_unit))
+                clamp_mode = clamp_mode_for_unit(sweep_dict_stim.get("unit"))
+                self.sweepClampModes.append(clamp_mode)
+                meta = dict(resp_dict=sweep_dict_resp, stim_dict=sweep_dict_stim,
+                            protocol=ref.protocol, sweep_number=ref.sweep_number,
+                            resp_key=ref.resp_key, stim_key=ref.stim_key,
+                            resp_unit=resp_unit, stim_unit=stim_unit, clamp_mode=clamp_mode)
+                self.sweepMetadata.append(meta)
                 if load_into_mem==True:
                     ##Load the response and stim, data * conversion + offset gives the value in the series' unit
-                    temp_dataY = _read_series(resp) * resp_factor
-                    temp_dataC = _read_series(stim_series) * stim_factor
+                    temp_dataY = _read_series(resp)
+                    temp_dataC = _read_series(stim_series)
+                    if scale_units and clamp_mode == "CurrentClamp":
+                        #the DANDI atlas's scaling, tuned across dandisets that mislabel units or conversions
+                        v_mV, temp_dataC, meta["scaling"] = _atlas_current_clamp_scale(temp_dataY, temp_dataC, sweep_dict_resp)
+                        if v_mV is None:
+                            log.debug(f"{file_path} {ref.resp_key}: {meta['scaling']}, scaled by its unit label")
+                            v_mV = temp_dataY * resp_factor
+                        temp_dataY = v_mV
+                    else:
+                        temp_dataY = temp_dataY * resp_factor
+                        temp_dataC = temp_dataC * stim_factor
                     temp_dataX = _time_axis(resp, temp_dataY.shape[0], rate)
                     dataY.append(temp_dataY)
                     dataX.append(temp_dataX)

@@ -27,6 +27,13 @@ except ImportError:
 
 
 
+def _clamp_mode_from_units(stim_units):
+    """Clamp mode from a pyABF-style command unit ('pA' / 'mV', or a list of them per channel)."""
+    if isinstance(stim_units, (list, tuple)):
+        stim_units = stim_units[0] if stim_units else None
+    return {"pA": "CurrentClamp", "mV": "VoltageClamp"}.get(str(stim_units).strip())
+
+
 class cellData(object):
     """
     A celldata object, that stores the data for a single cell.This allows the data to be easily passed around and manipulated
@@ -53,8 +60,10 @@ class cellData(object):
         cellData object
 
     For NWB files dataX / dataY / dataC are in s / mV / pA, `protocols` lists every protocol in the
-    file, and `sweepProtocols` / `sweepNumbers` give the protocol and NWB sweep_number of each sweep
-    in the current view.
+    file, and `sweepProtocols` / `sweepNumbers` / `sweepClampModes` give the protocol, NWB
+    sweep_number and clamp mode of each sweep in the current view. A file can mix current and
+    voltage clamp sweeps, so check `sweepClampModes` rather than the file-level units.
+    `sweepScaling` says how each current clamp sweep was scaled to mV.
     """
 
     def __init__(self, file=None, dataX=None, dataY=None, dataC=None, name=None, protocolList=None, clampMode=None, stimUnits='pA', respUnits='mV', loadData=True, protocol=None):
@@ -133,6 +142,8 @@ class cellData(object):
             dataC=list(self.dataC) if loaded else None,
             protocols=list(obj.sweepProtocols),
             numbers=list(obj.sweepNumbers),
+            clamp_modes=list(obj.sweepClampModes),
+            scaling=[m.get("scaling") for m in obj.sweepMetadata],
             inventory=list(obj.protocols),
         )
         if protocol is None:
@@ -202,6 +213,25 @@ class cellData(object):
         if self._nwb is not None:
             return [self._nwb["numbers"][k] for k in self._nwb_index]
         return None
+
+    @property
+    def sweepClampModes(self):
+        """Clamp mode of each sweep in the current view: "CurrentClamp", "VoltageClamp" or None
+        (unknown). NWB files record it per sweep, from each command's unit; ABF files and arrays
+        have one mode for the whole file (clampMode if given, otherwise from stimUnits)."""
+        if self._nwb is not None:
+            return [self._nwb["clamp_modes"][k] for k in self._nwb_index]
+        mode = getattr(self, "clampMode", None) or _clamp_mode_from_units(self.stimUnits)
+        return [mode] * self.sweepCount
+
+    @property
+    def sweepScaling(self):
+        """How each sweep in the current view was brought to mV (NWB current clamp sweeps, see
+        loadNWB.nwbFile), None otherwise. "implausible voltage scale" means no reading looked like
+        a membrane potential: the DANDI atlas skips those sweeps. ABF units are trusted as recorded."""
+        if self._nwb is not None:
+            return [self._nwb["scaling"][k] for k in self._nwb_index]
+        return [None] * self.sweepCount
 
     #pyABF.abf like properties
     def setSweep(self, sweep):

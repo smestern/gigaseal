@@ -20,6 +20,8 @@ import ipfx.subthresh_features
 import ipfx.time_series_utils as tsu
 
 from gigaseal.loadFile.loadNWB import loadNWB, GLOBAL_STIM_NAMES
+#unit matching and voltage scale heuristics live with the loader (numpy only); re-exported here
+from gigaseal.loadFile.loadNWB import _plausible_vm, _choose_volt_scale, match_unit, _UNIT_ONTOLOGY
 try:
     from gigaseal.dev import stim_classifier as sc
 except:
@@ -27,9 +29,6 @@ except:
 
 # ==== GLOBALS =====
 _ONTOLOGY = ju.read(StimulusOntology.DEFAULT_STIMULUS_ONTOLOGY_FILE)
-_UNIT_ONTOLOGY = {'amp': ['amp', 'ampere', 'amps', 'amperes', 'A'],
-                  'volt': ['volt', 'v', 'volts', 'V'], 
-                  'sec': ['sec', 's', 'second', 'seconds', 'secs', 'sec']}
 log = logging.getLogger(__name__)
 
 
@@ -170,41 +169,6 @@ def _group_long_square_runs(start_times, end_times, time_tol=0.005):
         else:
             groups.append([k])
     return groups
-
-
-def _plausible_vm(v):
-    """True if v (mV) looks like a membrane potential trace: its floor (5th percentile, the resting/AHP
-    level, robust to sweeps that sit depolarized for most of the step) is physiological, it is bounded,
-    and not flat. Exact zeros are ignored, they are padding from aborted sweeps (QC handles those)."""
-    v = v[v != 0]
-    if v.size == 0:
-        return False
-    floor = np.percentile(v, 5)
-    return -150 < floor < -10 and np.max(v) < 150 and np.min(v) > -250 and np.ptp(v) > 0.5
-
-
-def _choose_volt_scale(v, conversion=None):
-    """Scale a response logged as volts to mV, picking how to apply the NWB conversion by plausibility.
-    The conversion attr is inconsistent across dandisets: sometimes a multiplier (per the NWB spec),
-    sometimes a divisor, sometimes bogus. loadNWB has already multiplied by it, so we try each
-    interpretation (with V, mV and uV units) and keep the first that looks like a membrane potential.
-    Returns (v_mV, description) or (None, reason)."""
-    try:
-        c = float(conversion)
-    except (TypeError, ValueError):
-        c = 1.0
-    if not np.isfinite(c) or c == 0:
-        c = 1.0
-    candidates = [("conversion as multiplier", 0)]
-    if c != 1.0:
-        candidates += [("conversion as divisor", -2), ("conversion ignored", -1)]
-    for name, power in candidates:
-        base = v * c**power
-        for unit_factor in (1e3, 1.0, 1e-3):
-            cand = base * unit_factor
-            if _plausible_vm(cand[::10]): #subsample, stats only
-                return cand, f"{name}, x{unit_factor:g}"
-    return None, "implausible voltage scale"
 
 
 def split_concatenated_steps(t, i, min_step=0.25, min_steps=3, min_total=5.0, dur_tol=0.005):
@@ -500,21 +464,6 @@ def match_short_square_protocol(stimulus_protocol, ontology):
 def match_ramp_protocol(stimulus_protocol, ontology):
     #TODO: implement this function
     pass
-
-
-def match_unit(unit, ontology=_UNIT_ONTOLOGY):
-    #unit should be a string, if its bytes or something else, convert it to a string
-    if isinstance(unit, bytes) or isinstance(unit, np.bytes_):
-        unit = unit.decode('utf-8')
-    elif isinstance(unit, str) != True:
-        unit = str(unit)
-    #this function will take a unit and return the unit ontology
-    for unit_name in ontology:
-        check = [unit.upper() in x.upper() for x in ontology[unit_name]]
-        if np.any(check):
-            return unit_name
-    return None
-
 
 
 def QC_voltage_data(t,v,i, zero_threshold=0.2, noise_threshold=10):
