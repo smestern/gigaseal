@@ -1,0 +1,21 @@
+{
+  "version": "atlas_v1",
+  "index": "Cell ID",
+  "features": [
+    {"name": "Input resistance (MΩ)",                   "column": "input_resistance",                              "scale": 1},
+    {"name": "Resting membrane potential (mV)",         "column": "v_baseline",                                    "scale": 1},
+    {"name": "Sag ratio",                               "column": "sag_nearest_minus_100",                         "scale": 1},
+    {"name": "AP width (ms)",                           "column": "ap_1_width_0_long_square",                      "scale": 1000},
+    {"name": "AP threshold (mV)",                       "column": "ap_1_threshold_v_0_long_square",                "scale": 1},
+    {"name": "Upstroke/downstroke ratio (long square)", "column": "ap_1_upstroke_downstroke_ratio_0_long_square",  "scale": 1},
+    {"name": "F I curve slope",                         "column": "fi_linear_fit_slope",                           "scale": 1},
+    {"name": "Rheobase (pA)",                           "column": "rheobase_i",                                    "scale": 1},
+    {"name": "Threshold I (long square) (picoamps)",    "column": "rheobase_i",                                    "scale": 1},
+    {"name": "AP peak (mV)",                            "column": "ap_1_peak_v_0_long_square",                     "scale": 1},
+    {"name": "AP fast trough (mV)",                     "column": "ap_1_fast_trough_v_0_long_square",              "scale": 1},
+    {"name": "AP upstroke (mV/ms)",                     "column": "ap_1_upstroke_0_long_square",                   "scale": 1},
+    {"name": "Membrane time constant (ms)",             "column": "tau",                                           "scale": 1000},
+    {"name": "Threshold V (long square) (millivolts)",  "column": "ap_1_threshold_v_0_long_square",                "scale": 1},
+    {"name": "Latency (ms)",                            "column": "latency_0_long_square",                         "scale": 1000}
+  ]
+}

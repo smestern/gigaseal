@@ -503,3 +503,54 @@ def QC_voltage_data(t,v,i, zero_threshold=0.2, noise_threshold=10):
     return 1
 
 iter_current_clamp_traces = _iter_current_clamp_traces
+#trace source for a data_set from loadNWB(..., return_obj=True), in file units: the DANDI atlas path
+nwb_traces = _iter_current_clamp_traces
+
+IMPLAUSIBLE_SCALE = "implausible voltage scale"
+
+
+def array_traces(x, y, c, sweep_ids, clamp_modes=None, scaling=None, trust_scaling=False):
+    """Yield (sweep_id, t, v, i, skip_reason) from sweep arrays already in s / mV / pA (cellData,
+    or the x, y, c an analysis module receives; 2-D or an object array of ragged sweeps).
+    Same contract as nwb_traces, so either feeds long_square.select_long_square_run.
+
+    sweep_ids name the sweeps (their position in the cellData view, as the atlas numbers them).
+    clamp_modes / scaling are the matching cellData.sweepClampModes / sweepScaling, if known:
+    sweeps not in current clamp are skipped, and so are sweeps whose voltage had no plausible
+    scale (the atlas skips them) unless trust_scaling. Sweeps with an all-zero command are
+    skipped (pyABF builds the command from the epoch table, so waveform-file protocols give
+    zeros). A recording holding a whole step family back-to-back is split into one trace per
+    step, with sweep_id = sweep_id * 1000 + step index."""
+    for k, sweep in enumerate(sweep_ids):
+        mode = clamp_modes[k] if clamp_modes is not None else "CurrentClamp"
+        if mode != "CurrentClamp":
+            yield sweep, None, None, None, f"not current clamp ({mode})"
+            continue
+        how = scaling[k] if scaling is not None else None
+        if how == IMPLAUSIBLE_SCALE and not trust_scaling:
+            yield sweep, None, None, None, how
+            continue
+        t = np.asarray(x[k], dtype=float)
+        v = np.nan_to_num(np.asarray(y[k], dtype=float))
+        i = np.nan_to_num(np.asarray(c[k], dtype=float))
+        if not np.any(i):
+            yield sweep, None, None, None, "command waveform is empty"
+            continue
+        windows = split_concatenated_steps(t, i)
+        if windows is None:
+            yield sweep, t, v, i, None
+            continue
+        log.debug(f"sweep {sweep} split into {len(windows)} concatenated steps")
+        for j, (a, b) in enumerate(windows):
+            yield sweep * 1000 + j, t[a:b] - t[a], v[a:b], i[a:b], None
+
+
+def celldata_traces(cell, sweeps=None, trust_scaling=False):
+    """array_traces over a gigaseal cellData (ABF, or NWB loaded by loadFile / cellData), using its
+    per-sweep clamp modes and voltage scaling. sweeps: positions in the current view (default all)."""
+    sweeps = list(range(cell.sweepCount)) if sweeps is None else list(sweeps)
+    modes, scaling = cell.sweepClampModes, cell.sweepScaling
+    yield from array_traces([cell.dataX[k] for k in sweeps], [cell.dataY[k] for k in sweeps],
+                            [cell.dataC[k] for k in sweeps], sweeps,
+                            clamp_modes=[modes[k] for k in sweeps], scaling=[scaling[k] for k in sweeps],
+                            trust_scaling=trust_scaling)

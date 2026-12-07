@@ -331,6 +331,133 @@ class TestCellDataABFUnchanged:
 
 
 # ======================================================================
+# 2b) Unit scaling (the DANDI atlas's rules) and per-sweep clamp mode
+# ======================================================================
+
+UNIT_RATE = 10_000.0
+_T = np.arange(5_000) / UNIT_RATE
+_STEP = (_T >= 0.1) & (_T < 0.4)
+_I_PA = np.where(_STEP, 50.0, 0.0)            # 50 pA step
+_V_MV = -70.0 + 10.0 * _STEP                  # 10 mV deflection
+
+# (resp, resp unit, resp conversion, stim, stim unit, stim conversion, resp type, stim type);
+# resp / stim are data * conversion, the values in the labelled unit as the NWB spec reads them
+UNIT_CASES = {
+    "correct": (_V_MV / 1e3, "volts", 1.0, _I_PA * 1e-12, "amperes", 1.0,
+                "CurrentClampSeries", "CurrentClampStimulusSeries"),
+    "mv_pa_labelled_si": (_V_MV, "volts", 1.0, _I_PA, "amperes", 1.0,  # 000008 / 000035 style
+                          "CurrentClampSeries", "CurrentClampStimulusSeries"),
+    "pa_labelled_amperes": (_V_MV / 1e3, "volts", 1.0, _I_PA, "amperes", 1.0,  # 001261 style
+                            "CurrentClampSeries", "CurrentClampStimulusSeries"),
+    # 001281 style: volts stored as-is plus a stray 1e-12 conversion, so data * conversion is ~1e-14
+    "bogus_conversion": (_V_MV / 1e3 * 1e-12, "volts", 1e-12, _I_PA * 1e-12, "amperes", 1.0,
+                         "CurrentClampSeries", "CurrentClampStimulusSeries"),
+    "flat": (np.full_like(_T, 5.0), "volts", 1.0, _I_PA * 1e-12, "amperes", 1.0,  # no plausible Vm
+             "CurrentClampSeries", "CurrentClampStimulusSeries"),
+    "voltage_clamp": (_I_PA * 1e-12, "amperes", 1.0, _V_MV / 1e3, "volts", 1.0,
+                      "VoltageClampSeries", "VoltageClampStimulusSeries"),
+}
+
+
+def write_unit_cases_nwb(path):
+    """One sweep per UNIT_CASES entry, in its order, all under one protocol."""
+    with h5py.File(path, "w") as f:
+        f.attrs["namespace"] = "core"
+        f.attrs["neurodata_type"] = "NWBFile"
+        acq = f.create_group("acquisition")
+        pres = f.create_group("stimulus").create_group("presentation")
+        f["stimulus"].create_group("templates")
+        for n, (v, vu, vc, i, iu, ic, vt, it) in enumerate(UNIT_CASES.values(), start=1):
+            # data are stored divided by their conversion, so data * conversion is the given array
+            _write_series(acq, f"Sweep_{n}", data=v / vc, unit=vu, conversion=vc, rate=UNIT_RATE,
+                          neurodata_type=vt, protocol="Units", sweep_number=n)
+            _write_series(pres, f"Sweep_{n}", data=i / ic, unit=iu, conversion=ic, rate=UNIT_RATE,
+                          neurodata_type=it, protocol="Units", sweep_number=n)
+    return str(path)
+
+
+@pytest.fixture
+def units_cd(tmp_path):
+    return cellData(write_unit_cases_nwb(tmp_path / "units.nwb"))
+
+
+def _case(name):
+    return list(UNIT_CASES).index(name)
+
+
+class TestUnitScaling:
+    @pytest.mark.parametrize("name", ["correct", "mv_pa_labelled_si", "pa_labelled_amperes", "bogus_conversion"])
+    def test_current_clamp_in_mV_pA(self, units_cd, name):
+        k = _case(name)
+        np.testing.assert_allclose(units_cd.dataY[k], _V_MV, rtol=1e-5)
+        np.testing.assert_allclose(units_cd.dataC[k], _I_PA, rtol=1e-5, atol=1e-6)
+        assert units_cd.sweepScaling[k] != "implausible voltage scale"
+
+    def test_scaling_recorded(self, units_cd):
+        scaling = units_cd.sweepScaling
+        assert scaling[_case("correct")] == "conversion as multiplier, x1000"
+        assert scaling[_case("mv_pa_labelled_si")] == "conversion as multiplier, x1"
+        assert scaling[_case("bogus_conversion")] == "conversion ignored, x1000"
+        assert scaling[_case("voltage_clamp")] is None  # only current clamp sweeps are rescaled
+
+    def test_implausible_sweep_still_loaded(self, units_cd):
+        k = _case("flat")
+        assert units_cd.sweepScaling[k] == "implausible voltage scale"
+        np.testing.assert_allclose(units_cd.dataY[k], 5000.0)  # scaled by its "volts" label
+
+    def test_voltage_clamp_scaled_by_label(self, units_cd):
+        k = _case("voltage_clamp")
+        np.testing.assert_allclose(units_cd.dataY[k], _I_PA, atol=1e-6)  # pA
+        np.testing.assert_allclose(units_cd.dataC[k], _V_MV, rtol=1e-5)  # mV
+
+    def test_clamp_modes(self, units_cd):
+        expected = ["VoltageClamp" if n == "voltage_clamp" else "CurrentClamp" for n in UNIT_CASES]
+        assert units_cd.sweepClampModes == expected
+
+    def test_clamp_modes_follow_protocol_view(self, tmp_path):
+        cd = cellData(write_multiprotocol_nwb(tmp_path / "cell.nwb"), protocol="Short Pulse")
+        assert cd.sweepClampModes == ["CurrentClamp"] * N_SHORT
+        assert len(cd.sweepScaling) == N_SHORT
+
+    def test_file_units_unchanged(self, tmp_path):
+        path = write_unit_cases_nwb(tmp_path / "units.nwb")
+        _, y, c, obj = loadNWB(path, return_obj=True, protocol=ALL_PROTOCOLS)
+        k = _case("mv_pa_labelled_si")
+        np.testing.assert_allclose(y[k], _V_MV)  # as stored: data * conversion
+        np.testing.assert_allclose(c[k], _I_PA)
+        assert "scaling" not in obj.sweepMetadata[k]
+        assert obj.sweepClampModes[_case("voltage_clamp")] == "VoltageClamp"
+
+    def test_matches_atlas_trace_source(self, tmp_path):
+        # the DANDI atlas reads file units and scales in protocol_detect; cellData must agree
+        pd_ = pytest.importorskip("gigaseal.database.protocol_detect")
+        path = write_unit_cases_nwb(tmp_path / "units.nwb")
+        *_, obj = loadNWB(path, return_obj=True, protocol=ALL_PROTOCOLS)
+        cd = cellData(path)
+        for sweep, t, v, i, skip in pd_._iter_current_clamp_traces(obj):
+            if skip is not None:
+                assert cd.sweepClampModes[sweep] != "CurrentClamp" or \
+                    cd.sweepScaling[sweep] == "implausible voltage scale"
+                continue
+            np.testing.assert_array_equal(v, np.nan_to_num(cd.dataY[sweep]))
+            np.testing.assert_array_equal(i, np.nan_to_num(cd.dataC[sweep]))
+
+
+@pytest.mark.skipif(not os.path.exists(os.path.join(os.path.dirname(__file__), "..", "data", "demo_data_1.abf")),
+                    reason="demo ABF not available")
+def test_abf_clamp_mode_from_units():
+    cd = cellData(os.path.join(os.path.dirname(__file__), "..", "data", "demo_data_1.abf"))
+    assert cd.sweepClampModes == ["CurrentClamp"] * cd.sweepCount
+    assert cd.sweepScaling == [None] * cd.sweepCount
+
+
+def test_array_clamp_mode():
+    t = np.tile(_T, (2, 1))
+    assert cellData(dataX=t, dataY=t, dataC=t).sweepClampModes == ["CurrentClamp"] * 2
+    assert cellData(dataX=t, dataY=t, dataC=t, stimUnits="mV", respUnits="pA").sweepClampModes == ["VoltageClamp"] * 2
+
+
+# ======================================================================
 # 3) Analysis framework on a protocol view
 # ======================================================================
 
@@ -480,6 +607,79 @@ class TestRunBatchNWB:
 # ======================================================================
 # 3c) Summary grouping by (file, protocol)
 # ======================================================================
+
+class _AllScope(AnalysisBase):
+    """Per-file module that wants every protocol of a file at once."""
+    name = "test_nwb_all_scope"
+    sweep_mode = "per_file"
+    protocol_scope = "all"
+
+    def analyze(self, x, y, c, celldata=None, sweeps_given=None, **kwargs):
+        return {"n_sweeps_seen": len(y), "lengths": ",".join(sorted({str(len(s)) for s in y})),
+                "view": celldata.protocol, "sweeps_given": sweeps_given}
+
+
+class _EachScope(_AllScope):
+    name = "test_nwb_each_scope"
+    protocol_scope = "each"
+
+
+class TestProtocolScope:
+    def test_default_is_each(self):
+        assert AnalysisBase.protocol_scope == "each"
+        assert "protocol_scope" not in _AllScope().get_parameters()
+
+    def test_all_scope_one_result_per_file(self, batch_folder):
+        result = run_batch(_AllScope(), str(batch_folder / "cell_a.nwb"))
+        assert result.success, result.errors
+        assert result.metadata["file_count"] == 1
+        row = result.to_dataframe().iloc[0]
+        # 1 s and 0.1 s sweeps together: ragged, so analyze() gets an object array of sweeps
+        assert row["n_sweeps_seen"] == N_LONG + N_SHORT
+        assert row["lengths"] == ",".join(sorted({str(LONG["n"]), str(SHORT["n"])}))
+
+    def test_each_scope_one_result_per_protocol(self, batch_folder):
+        result = run_batch(_EachScope(), str(batch_folder / "cell_a.nwb"))
+        assert result.metadata["file_count"] == 2
+        assert sorted(result.to_dataframe()["n_sweeps_seen"]) == sorted([N_LONG, N_SHORT])
+
+    def test_all_scope_filter_narrows_view(self, batch_folder):
+        raw = run_batch(_AllScope(), str(batch_folder), protocol_filter="long").to_dataframe()
+        assert sorted(map(os.path.basename, raw["file"])) == ["cell_a.nwb", "lp_only.nwb"]
+        assert raw["n_sweeps_seen"].tolist() == [N_LONG, N_LONG]
+        assert set(raw["view"]) == {"Long Pulse"}
+        short = run_batch(_AllScope(), str(batch_folder), protocol_filter="short").to_dataframe()
+        assert list(map(os.path.basename, short["file"])) == ["cell_a.nwb"]  # lp_only has no match
+
+    def test_all_scope_parallel_matches_sequential(self, batch_folder):
+        seq = run_batch(_AllScope(), str(batch_folder), n_jobs=1).to_dataframe()
+        par = run_batch(_AllScope(), str(batch_folder), n_jobs=2).to_dataframe()
+        assert par.equals(seq)
+
+    def test_sweeps_given(self, matnwb_path):
+        cd = cellData(matnwb_path, protocol=ALL_PROTOCOLS)
+        assert _AllScope().run(celldata=cd).to_dataframe()["sweeps_given"].tolist() == [False]
+        given = _AllScope().run(celldata=cd, selected_sweeps=[0, 1]).to_dataframe()
+        assert given["sweeps_given"].tolist() == [True] and given["n_sweeps_seen"].tolist() == [2]
+
+
+class TestProtocolListView:
+    def test_list_of_protocols(self, matnwb_path):
+        cd = cellData(matnwb_path, protocol=ALL_PROTOCOLS)
+        cd.setProtocol(["short pulse", "Long Pulse"])
+        assert cd.sweepCount == N_LONG + N_SHORT
+        assert cd.protocol == "Long Pulse, Short Pulse"  # recording order, not the order given
+        assert cd.sweepNumbers == [n for _, n, _ in SWEEPS]
+        cd.setProtocol(["Short Pulse"])
+        assert cd.sweepCount == N_SHORT and cd.protocol == "Short Pulse"
+
+    def test_unknown_protocol_in_list(self, matnwb_path):
+        cd = cellData(matnwb_path)
+        with pytest.raises(ValueError):
+            cd.setProtocol(["Long Pulse", "Ramp"])
+        with pytest.raises(ValueError):
+            cd.setProtocol([])
+
 
 def _result(file, protocol, sweeps, spec=None):
     r = AnalysisResult(name="t", file_path=file, metadata={"protocol": protocol} if protocol else {},

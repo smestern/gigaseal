@@ -159,22 +159,31 @@ class cellData(object):
         """
         Some files / datasets may have multiple protocols, this allows the user to set the protocol for the data.
 
-        For NWB-backed data this selects the sweeps of that protocol (case-insensitive name, or
-        ALL_PROTOCOLS for every sweep): dataX / dataY / dataC, sweepCount, sweepProtocols and
-        sweepNumbers then describe only those sweeps, and the current sweep resets to 0.
-        Raises ValueError if the protocol is not in the file.
+        For NWB-backed data this selects the sweeps of that protocol (case-insensitive name, a list
+        of names for the sweeps of several protocols in recording order, or ALL_PROTOCOLS for every
+        sweep): dataX / dataY / dataC, sweepCount, sweepProtocols, sweepNumbers and sweepClampModes
+        then describe only those sweeps, and the current sweep resets to 0.
+        Raises ValueError if a protocol is not in the file.
         For ABF / array-backed data it only sets the protocol label (useful when it is not known).
 
         Parameters:
-        protocol (str): The protocol to set for the dataset.
+        protocol (str or list[str]): The protocol(s) to set for the dataset.
         """
         if self._nwb is None:
-            self.protocol = protocol
+            self.protocol = ", ".join(protocol) if isinstance(protocol, (list, tuple)) else protocol
             return
         labels = self._nwb["protocols"]
         if protocol == ALL_PROTOCOLS:
             idx = list(range(len(labels)))
             self.protocol = ", ".join(self._nwb["inventory"])
+        elif isinstance(protocol, (list, tuple)):
+            keys = {str(p).strip().casefold() for p in protocol}
+            missing = sorted(keys - {p.casefold() for p in labels})
+            if missing or not keys:
+                raise ValueError(f"Protocol(s) {missing or protocol} not found in {self.name}. "
+                                 f"Available protocols: {self._nwb['inventory']}")
+            idx = [k for k, p in enumerate(labels) if p.casefold() in keys]
+            self.protocol = ", ".join(p for p in self._nwb["inventory"] if p.casefold() in keys)
         else:
             key = str(protocol).strip().casefold()
             idx = [k for k, p in enumerate(labels) if p.casefold() == key]

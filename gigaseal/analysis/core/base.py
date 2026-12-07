@@ -67,6 +67,16 @@ class AnalysisBase:
         with 1-D arrays for each sweep, then aggregates.
         ``"per_file"`` — *analyze()* receives 2-D arrays
         ``(sweeps × samples)`` and is responsible for its own iteration.
+        Sweeps of different lengths come as a 1-D object array of sweeps.
+    protocol_scope : str
+        How :func:`run_batch` splits an NWB file that holds several protocols.
+        ``"each"`` (default) — one run per (file, protocol).
+        ``"all"`` — one run per file over every protocol (a ``protocol_filter``
+        narrows it to the matching protocols).
+
+    *analyze()* also receives ``sweeps_given``: True if the caller passed
+    ``selected_sweeps`` (the user picked sweeps), False if every sweep of the
+    view is analysed by default.
 
     Parameters
     ----------
@@ -97,6 +107,11 @@ class AnalysisBase:
     summary_per_sweep_columns = []       # list[str] or {col: label_template}
     summary_exclude = []                 # cols to drop from the summary
     summary_first_spike = None           # dict -> FirstSpikeSpec (rheobase cols)
+
+    # How run_batch splits multi-protocol NWB files: "each" -> one run per
+    # (file, protocol), "all" -> one run per file over every protocol.
+    # Unannotated, so it is not picked up as a parameter.
+    protocol_scope = "each"
 
     def __init__(self, **overrides):
         """
@@ -220,6 +235,7 @@ class AnalysisBase:
         )
 
         # --- determine sweeps to process ----------------------------------
+        kwargs["sweeps_given"] = selected_sweeps is not None
         if selected_sweeps is None:
             selected_sweeps = list(range(data.sweepCount))
 
@@ -285,7 +301,10 @@ class AnalysisBase:
 
     def _run_per_file(self, data, sweeps, result, **kwargs) -> AnalysisResult:
         """Call analyze() once with full 2-D arrays."""
-        # Build 2-D arrays for the selected sweeps
+        from ...loadFile.loadNWB import _as_sweep_array  # lazy: keeps core import light
+
+        # Build 2-D arrays for the selected sweeps (an object array of
+        # sweeps if their lengths differ, e.g. a view over several protocols)
         xs, ys, cs = [], [], []
         for sweep_idx in sweeps:
             data.setSweep(sweep_idx)
@@ -293,9 +312,9 @@ class AnalysisBase:
             ys.append(np.asarray(data.sweepY, dtype=np.float64))
             cs.append(np.asarray(data.sweepC, dtype=np.float64))
 
-        x_2d = np.array(xs)
-        y_2d = np.array(ys)
-        c_2d = np.array(cs)
+        x_2d = _as_sweep_array(xs)
+        y_2d = _as_sweep_array(ys)
+        c_2d = _as_sweep_array(cs)
 
         try:
             out = self.analyze(

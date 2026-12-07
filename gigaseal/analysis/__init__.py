@@ -64,6 +64,7 @@ from .qc import QcAnalysis
 from .rmp import RmpAnalysis
 from .membrane_fit import MembraneAnalysis
 from .growth_factor import GrowthFactorAnalysis
+from .long_square import LongSquareAnalysis
 
 # Register the built-in modules with the global registry on import.
 register(SpikeAnalysis)
@@ -73,6 +74,7 @@ register(QcAnalysis)
 register(RmpAnalysis)
 register(MembraneAnalysis)
 register(GrowthFactorAnalysis)
+register(LongSquareAnalysis)
 # PeakDetector is a demo module (hidden=True): registered so it is reachable by
 # name, but it never surfaces in the end-user GUI.
 register(PeakDetector)
@@ -99,6 +101,7 @@ __all__ = [
     "RmpAnalysis",
     "MembraneAnalysis",
     "GrowthFactorAnalysis",
+    "LongSquareAnalysis",
 ]
 
 

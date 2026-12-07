@@ -1,0 +1,468 @@
+"""DANDI atlas long square port, network-free: atlas parameters / ranking / feature QC / export,
+the trace sources, run selection (enforce vs flag), provenance columns, the QC sheet and plot,
+and the LongSquareAnalysis scaffold.
+
+Golden parity against the DANDI scraper (needs a local dandiset cache) comes once
+LongSquareAnalysis.analyze() is written.
+"""
+import ast
+import importlib
+import os
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from gigaseal.database.atlas import (
+    ATLAS_V1, AtlasParams, QC_FEATURE_BOUNDS, SCHEMA_PATH, feature_qc_flags, load_schema, rank_atlas,
+    to_atlas_frame,
+)
+
+DATA = os.path.join(os.path.dirname(__file__), "..", "data")
+DEMO_ABFS = [os.path.join(DATA, f"demo_data_{k}.abf") for k in (1, 2)]
+
+# patchOTDA scripts/build_dandi_reference.py::FEATURE_MAP, as of the port
+PATCHOTDA_FEATURE_MAP = [
+    ("Input resistance (MΩ)", "input_resistance", 1.0),
+    ("Resting membrane potential (mV)", "v_baseline", 1.0),
+    ("Sag ratio", "sag_nearest_minus_100", 1.0),
+    ("AP width (ms)", "ap_1_width_0_long_square", 1000.0),
+    ("AP threshold (mV)", "ap_1_threshold_v_0_long_square", 1.0),
+    ("Upstroke/downstroke ratio (long square)", "ap_1_upstroke_downstroke_ratio_0_long_square", 1.0),
+    ("F I curve slope", "fi_linear_fit_slope", 1.0),
+    ("Rheobase (pA)", "rheobase_i", 1.0),
+    ("Threshold I (long square) (picoamps)", "rheobase_i", 1.0),
+    ("AP peak (mV)", "ap_1_peak_v_0_long_square", 1.0),
+    ("AP fast trough (mV)", "ap_1_fast_trough_v_0_long_square", 1.0),
+    ("AP upstroke (mV/ms)", "ap_1_upstroke_0_long_square", 1.0),
+    ("Membrane time constant (ms)", "tau", 1000.0),
+    ("Threshold V (long square) (millivolts)", "ap_1_threshold_v_0_long_square", 1.0),
+    ("Latency (ms)", "latency_0_long_square", 1000.0),
+]
+
+
+# ======================================================================
+# atlas.py
+# ======================================================================
+
+class TestAtlasParams:
+    def test_v1_values(self):
+        # changing any of these changes the atlas features: bump the version instead
+        assert ATLAS_V1.as_dict() == dict(
+            version="atlas_v1", dvdt_filter_hz=4000, spike_thresh_frac=0.2, stim_start_lead_s=0.0005,
+            amp_interval=20, max_above_rheo=None, target_duration=1.0, min_peak=-25.0,
+            subthresh_min_amp=-200.0)
+
+    def test_frozen(self):
+        with pytest.raises(Exception):
+            ATLAS_V1.amp_interval = 10
+        assert isinstance(ATLAS_V1, AtlasParams)
+
+    def test_no_ipfx_import(self):
+        # importing gigaseal already pulls ipfx in when installed, so check the source itself
+        tree = ast.parse(open(importlib.import_module("gigaseal.database.atlas").__file__).read())
+        names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+        names |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
+        assert not {n for n in names if n.split(".")[0] in ("ipfx", "gigaseal")}
+
+
+def _rank_inputs(groups):
+    """Candidate lists for rank_atlas from {group: [(start, end, amp, vmin, vmax), ...]} in file order."""
+    starts, ends, amps, volts, idx = [], [], [], [], {}
+    for name, sweeps in groups.items():
+        idx[name] = []
+        for s, e, a, lo, hi in sweeps:
+            idx[name].append(len(starts))
+            starts.append(s); ends.append(e); amps.append(a); volts.append([lo, hi])
+    return idx, starts, ends, amps, volts
+
+
+def _best(groups, **kw):
+    idx, *lists = _rank_inputs(groups)
+    return min(idx, key=lambda n: rank_atlas(idx[n], *lists, **kw))
+
+
+FULL = [(0.1, 1.1, a, -80, 30) for a in (-50, 50)]  # 1 s, hyper + depol, spans rest and spikes
+
+
+class TestRankAtlas:
+    def test_key_matches_scraper(self):
+        # same tuple as dandi_scraper.extract._rank_long_square_group
+        idx, *lists = _rank_inputs({"g": [(0.1, 0.6, -20, -75, -65), (0.1, 0.6, 40, -70, 20)]})
+        assert rank_atlas(idx["g"], *lists) == (0.5, -2, -2, 0, -2)
+
+    def test_duration_closest_to_target_wins(self):
+        half = [(0.1, 0.6, a, -80, 30) for a in (-50, 50)]
+        assert _best({"half": half, "full": FULL}) == "full"
+        assert _best({"half": half, "full": FULL}, target_duration=0.5) == "half"
+
+    def test_duration_rounded_before_comparing(self):
+        near = [(0.1, 1.104, a, -80, 30) for a in (-50, -25, 25, 50)]
+        assert _best({"full": FULL, "near": near}) == "near"  # same rounded distance, bigger run
+
+    def test_current_coverage_beats_vm_coverage(self):
+        depol_only = [(0.1, 1.1, a, -80, 30) for a in (25, 50)]
+        both_no_spikes = [(0.1, 1.1, a, -80, -40) for a in (-50, 50)]
+        assert _best({"depol_only": depol_only, "both": both_no_spikes}) == "both"
+
+    def test_vm_coverage(self):
+        no_spikes = [(0.1, 1.1, a, -80, -40) for a in (-50, 50)]
+        assert _best({"no_spikes": no_spikes, "full": FULL}) == "full"
+
+    def test_earlier_block_of_ten_wins_over_size(self):
+        later = [(0.1, 1.1, a, -80, 30) for a in (-50, 50, -40, 40, -30, 30, -20, 20, -10, 10, 5, 15)]
+        groups = {"first": FULL}
+        groups.update({f"pad{k}": [(0.1, 0.3, 10, -70, -60)] for k in range(9)})
+        groups["later"] = later
+        assert _best(groups) == "first"  # first starts at candidate 0, later at 11 (block 1)
+
+    def test_size_breaks_ties(self):
+        big = [(0.1, 1.1, a, -80, 30) for a in (-50, -25, 25, 50)]
+        assert _best({"small": FULL, "big": big}) == "big"
+
+
+class TestFeatureQc:
+    def test_in_range_and_missing(self):
+        assert feature_qc_flags({"tau": 0.02, "latency_0_long_square": np.nan, "ap_1_width_0_long_square": None}) == []
+        assert feature_qc_flags({}) == []
+
+    def test_out_of_range(self):
+        flags = feature_qc_flags(pd.Series({"latency_0_long_square": 0.0005, "ap_1_threshold_v_0_long_square": -80.0,
+                                            "ap_1_upstroke_0_long_square": 2500.0, "tau": 0.02}))
+        assert flags == ["ap_1_threshold_v_0_long_square<-70", "ap_1_upstroke_0_long_square>2000",
+                         "latency_0_long_square<0.001"]
+
+    def test_custom_bounds(self):
+        assert feature_qc_flags({"x": 3}, bounds={"x": (0, 1)}) == ["x>1"]
+        assert set(QC_FEATURE_BOUNDS) >= {"tau", "latency_0_long_square"}
+
+
+class TestAtlasExport:
+    def test_schema_matches_patchotda_feature_map(self):
+        schema = load_schema()
+        assert schema["version"] == ATLAS_V1.version
+        assert [(f["name"], f["column"], float(f["scale"])) for f in schema["features"]] == PATCHOTDA_FEATURE_MAP
+        assert SCHEMA_PATH.parent.name == "database"
+
+    def test_to_atlas_frame(self):
+        df = pd.DataFrame({
+            "file": ["/a/cell1.nwb", "/b/cell1.nwb", r"C:\x\cell2.abf"],
+            "input_resistance": [100.0, 200.0, 300.0],
+            "tau": [0.01, 0.02, None],
+            "ap_1_width_0_long_square": [0.0005, "bad", 0.001],
+            "rheobase_i": [50, 60, 70],
+            "feature_schema": ["atlas_v1", "atlas_v1", "custom"],
+            "qc_flags": ["", "tau>0.4", ""],
+        })
+        out = to_atlas_frame(df)
+        assert out.index.name == "Cell ID"
+        assert out.index.tolist() == ["cell1", "cell1_2", "cell2"]
+        assert list(out.columns) == [n for n, *_ in PATCHOTDA_FEATURE_MAP] + ["feature_schema", "qc_flags"]
+        np.testing.assert_allclose(out["Membrane time constant (ms)"], [10, 20, np.nan])
+        np.testing.assert_allclose(out["AP width (ms)"], [0.5, np.nan, 1.0])
+        assert out["Latency (ms)"].isna().all()
+        assert out["feature_schema"].tolist() == ["atlas_v1", "atlas_v1", "custom"]
+        assert out["qc_flags"].tolist() == ["", "tau>0.4", ""]
+
+    def test_defaults(self):
+        out = to_atlas_frame(pd.DataFrame({"tau": [0.015]}, index=["x"]))
+        assert out.index.tolist() == ["x"]
+        assert out["Membrane time constant (ms)"].iloc[0] == pytest.approx(15)
+        assert out["feature_schema"].tolist() == ["atlas_v1"]
+        assert out["qc_flags"].tolist() == [""]
+
+
+# ======================================================================
+# Trace sources and run selection (need ipfx)
+# ======================================================================
+
+pytest.importorskip("ipfx")
+from gigaseal.dataset import cellData  # noqa: E402
+from gigaseal.database.protocol_detect import (  # noqa: E402
+    array_traces, celldata_traces, nwb_traces, _iter_current_clamp_traces, IMPLAUSIBLE_SCALE,
+)
+from gigaseal.database.long_square import (  # noqa: E402
+    select_long_square_run, run_columns, parse_sweep_ids, run_qc_frame, plot_long_square_qc,
+    QC_FRAME_COLUMNS,
+)
+
+
+def synthetic_cell(amps, rate=20_000, dur=2.0, on=0.5, step=1.0, r_mohm=200.0, tau=0.02, first_id=0):
+    """Passive square-step responses (no spikes) as (sweep_id, t, v, i, None), in s / mV / pA."""
+    t = np.arange(int(dur * rate)) / rate
+    traces = []
+    for k, amp in enumerate(amps):
+        i = np.where((t >= on) & (t < on + step), float(amp), 0.0)
+        dv = np.zeros_like(t)
+        m = t >= on
+        dv[m] = amp * r_mohm / 1000 * (1 - np.exp(-(t[m] - on) / tau))
+        m = t >= on + step
+        dv[m] = amp * r_mohm / 1000 * np.exp(-(t[m] - on - step) / tau) * (1 - np.exp(-step / tau))
+        v = -70 + dv + np.random.default_rng(k).normal(0, 0.05, t.size)
+        traces.append((first_id + k, t, v, i, None))
+    return traces
+
+
+def _arrays(traces):
+    return ([t for _, t, *_ in traces], [v for _, _, v, *_ in traces], [i for *_, i, _ in traces])
+
+
+class TestTraceSources:
+    def test_nwb_traces_alias(self):
+        assert nwb_traces is _iter_current_clamp_traces
+
+    def test_array_traces_passthrough(self):
+        traces = synthetic_cell([-50, 50])
+        out = list(array_traces(*_arrays(traces), [7, 9]))
+        assert [s for s, *_ in out] == [7, 9]
+        np.testing.assert_array_equal(out[1][2], traces[1][2])
+
+    def test_skips(self):
+        traces = synthetic_cell([-50, 50, 30, 10])
+        x, y, c = _arrays(traces)
+        c[3] = np.zeros_like(c[3])
+        out = {s: r for s, *_, r in array_traces(x, y, c, [0, 1, 2, 3],
+                                                 clamp_modes=["CurrentClamp", "VoltageClamp", "CurrentClamp", "CurrentClamp"],
+                                                 scaling=[None, None, IMPLAUSIBLE_SCALE, None])}
+        assert out[0] is None
+        assert out[1] == "not current clamp (VoltageClamp)"
+        assert out[2] == IMPLAUSIBLE_SCALE
+        assert out[3] == "command waveform is empty"
+
+    def test_trust_scaling(self):
+        x, y, c = _arrays(synthetic_cell([-50]))
+        (_, t, *_, r), = array_traces(x, y, c, [0], scaling=[IMPLAUSIBLE_SCALE], trust_scaling=True)
+        assert r is None and t is not None
+
+    def test_nan_to_num_and_ragged(self):
+        a, b = synthetic_cell([-50])[0], synthetic_cell([50], dur=1.5)[0]
+        y = np.empty(2, dtype=object)
+        y[0], y[1] = a[2].copy(), b[2]
+        y[0][10] = np.nan
+        x = np.empty(2, dtype=object); x[0], x[1] = a[1], b[1]
+        c = np.empty(2, dtype=object); c[0], c[1] = a[3], b[3]
+        out = list(array_traces(x, y, c, [0, 1]))
+        assert out[0][2][10] == 0 and len(out[1][1]) == len(b[1])
+
+    def test_splits_concatenated_steps(self):
+        # 001454-style: one long sweep holding a step family, 0.5 s step every 2 s
+        rate, n_steps = 2_000, 6
+        t = np.arange(int((1 + 2 * n_steps) * rate)) / rate
+        c = np.zeros_like(t)
+        for k in range(n_steps):
+            c[(t >= 1 + 2 * k) & (t < 1.5 + 2 * k)] = -50 + 20 * k
+        out = list(array_traces([t], [np.full_like(t, -70.0)], [c], [3]))
+        assert [s for s, *_ in out] == [3000 + j for j in range(n_steps)]
+        assert all(ts[0] == 0 and r is None for _, ts, _, _, r in out)
+
+    @pytest.mark.parametrize("path", DEMO_ABFS)
+    def test_celldata_traces_abf(self, path):
+        if not os.path.exists(path):
+            pytest.skip("demo ABF not available")
+        cd = cellData(path)
+        traces = list(celldata_traces(cd))
+        assert [s for s, *_ in traces] == list(range(cd.sweepCount))
+        for k, (_, t, v, i, skip) in enumerate(traces):
+            assert skip is None
+            np.testing.assert_array_equal(v, cd.dataY[k])
+            np.testing.assert_array_equal(i, cd.dataC[k])
+        assert [s for s, *_ in celldata_traces(cd, sweeps=[2, 4])] == [2, 4]
+
+    def test_celldata_traces_voltage_clamp(self):
+        t = np.tile(np.arange(100) / 1e4, (2, 1))
+        cd = cellData(dataX=t, dataY=np.zeros_like(t), dataC=np.ones_like(t), stimUnits="mV", respUnits="pA")
+        assert all("not current clamp" in r for *_, r in celldata_traces(cd))
+
+
+def _with_bad(traces, bad):
+    """traces with a >500 mV artifact in the given sweep ids, so QC_voltage_data fails them."""
+    out = []
+    for s, t, v, i, r in traces:
+        if s in bad:
+            v = v.copy(); v[100] = 600.0
+        out.append((s, t, v, i, r))
+    return out
+
+
+class TestSelectRun:
+    def test_plain_traces(self):
+        run = select_long_square_run(synthetic_cell([-50, -30, -10, 10, 30]))
+        assert run.primary == [0, 1, 2, 3, 4]
+        assert run.start == pytest.approx(0.5) and run.end == pytest.approx(1.5)
+        assert run.amps_used == pytest.approx([-50, -30, -10, 10, 30])
+        assert set(run.status.values()) == {"candidate"} and run.flags == {}
+
+    def test_rank_and_sweep_ids(self):
+        traces = synthetic_cell([-50, 50]) + synthetic_cell([-50, -25, 25, 50], step=0.5, first_id=10)
+        assert len(select_long_square_run(traces).primary) == 4  # default: largest run
+        run = select_long_square_run(traces, rank=rank_atlas)
+        assert [run.candidates[k].sweep_number for k in run.primary] == [0, 1]  # the 1 s run
+        assert "not used" in run.log[10]
+        run = select_long_square_run(traces, sweep_ids=[11, 12])
+        assert [run.candidates[k].sweep_number for k in run.primary] == [11, 12]
+
+    def test_enforce_drops_failed_qc(self):
+        run = select_long_square_run(_with_bad(synthetic_cell([-50, -10, 30]), {1}))
+        assert run.log[1] == "failed QC" and run.status[1] == "excluded"
+        assert [run.candidates[k].sweep_number for k in run.primary] == [0, 2]
+
+    def test_flag_keeps_failed_qc(self):
+        run = select_long_square_run(_with_bad(synthetic_cell([-50, -10, 30]), {1}), qc="flag")
+        assert [run.candidates[k].sweep_number for k in run.primary] == [0, 1, 2]
+        assert run.flags == {1: ["failed QC"]}
+        assert run.log[1].startswith("flagged (failed QC)")
+
+    def test_flag_never_uses_skipped_or_stepless(self):
+        traces = synthetic_cell([-50, 30]) + [(5, None, None, None, "not current clamp (VoltageClamp)")]
+        flat = synthetic_cell([0], first_id=6)  # no step at all
+        run = select_long_square_run(traces + flat, qc="flag")
+        assert run.status[5] == "skipped" and run.status[6] == "excluded"
+        assert run.log[6] == "no step found"
+        assert [run.candidates[k].sweep_number for k in run.primary] == [0, 1]
+
+    def test_bad_qc_value(self):
+        with pytest.raises(ValueError):
+            select_long_square_run([], qc="loose")
+
+    def test_celldata_source(self):
+        traces = synthetic_cell([-50, -10, 30])
+        x, y, c = _arrays(traces)
+        run = select_long_square_run(cellData(dataX=np.array(x), dataY=np.array(y), dataC=np.array(c)))
+        assert run.primary == [0, 1, 2]
+
+
+class TestRunReporting:
+    def _run(self):
+        traces = (synthetic_cell([-50, 50]) + synthetic_cell([-50, 50], step=0.5, first_id=2)
+                  + [(4, None, None, None, "not current clamp (VoltageClamp)")])
+        return select_long_square_run(_with_bad(traces, {3}), rank=rank_atlas)
+
+    def test_run_columns(self):
+        cols = run_columns(self._run())
+        assert cols == {"n_protocol_groups": 2,
+                        "protocol_groups": "1.000s:0,1|0.500s:2",
+                        "analyzed_sweeps": "0:-50.0;1:50.0",
+                        "analyzed_window": "0.5000-1.5000"}
+        assert run_columns(select_long_square_run([])) == {}
+
+    def test_parse_sweep_ids(self):
+        assert parse_sweep_ids(run_columns(self._run())["analyzed_sweeps"]) == [0, 1]
+        assert parse_sweep_ids("3, 4,5") == [3, 4, 5]
+        assert parse_sweep_ids("") is None and parse_sweep_ids(None) is None
+
+    def test_qc_frame(self):
+        df = run_qc_frame(self._run())
+        assert list(df.columns) == QC_FRAME_COLUMNS
+        status = dict(zip(df["sweep_id"], df["status"]))
+        assert status == {0: "used", 1: "used", 2: "other_run", 3: "excluded", 4: "skipped"}
+        used = df[df["status"] == "used"]
+        assert used["amp_pA"].tolist() == pytest.approx([-50, 50]) and used["group"].tolist() == [0, 0]
+
+    def test_qc_frame_with_celldata(self):
+        traces = synthetic_cell([-50, 50])
+        x, y, c = _arrays(traces)
+        cd = cellData(dataX=np.array(x), dataY=np.array(y), dataC=np.array(c))
+        df = run_qc_frame(select_long_square_run(cd), cd)
+        assert df["clamp_mode"].tolist() == ["CurrentClamp"] * 2
+        assert df["sweep_number"].tolist() == [0, 1]
+
+    def test_qc_frame_split_steps(self):
+        rate = 2_000
+        t = np.arange(13 * rate) / rate
+        c = np.zeros_like(t)
+        for k in range(6):
+            c[(t >= 1 + 2 * k) & (t < 1.5 + 2 * k)] = -50 + 20 * k
+        v = -70 + 0.2 * c
+        cd = cellData(dataX=t[None], dataY=v[None], dataC=c[None])
+        df = run_qc_frame(select_long_square_run(cd), cd)
+        assert df["sweep"].tolist() == [0] * 6
+        assert df["step"].tolist()[1:] == [1, 2, 3, 4, 5]
+
+    def test_qc_plot(self):
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        run = self._run()
+        fig = plot_long_square_qc(run)
+        try:
+            top, bottom = fig.axes
+            labels = [t.get_text() for t in bottom.get_legend().get_texts()]
+            assert labels == ["passed QC 0.500-1.500s", "passed QC 0.500-1.000s, not used (group 1)",
+                              "start time", "end time"]
+            assert [l.get_label() for l in top.get_lines()] == ["failed QC"]  # skipped sweep 4 has no trace
+            fig2 = plot_long_square_qc(run, fallback=lambda s: (np.arange(5), np.zeros(5)))
+            assert {l.get_label() for l in fig2.axes[0].get_lines()} == {"failed QC", "not current clamp (VoltageClamp)"}
+            plt.close(fig2)
+        finally:
+            plt.close(fig)
+
+
+# ======================================================================
+# LongSquareAnalysis scaffold
+# ======================================================================
+
+class TestScaffold:
+    def test_registered(self):
+        from gigaseal.analysis import get, LongSquareAnalysis
+        m = get("long_square")
+        assert isinstance(m, LongSquareAnalysis)
+        assert m.sweep_mode == "per_file" and m.protocol_scope == "all"
+        assert "protocol_scope" not in m.get_parameters()
+
+    def test_defaults_match_atlas(self):
+        from gigaseal.analysis import LongSquareAnalysis
+        assert LongSquareAnalysis().params_match_atlas()
+        assert not LongSquareAnalysis(spike_thresh_frac=0.05).params_match_atlas()
+
+    def test_resolve_qc(self):
+        from gigaseal.analysis import LongSquareAnalysis
+        assert LongSquareAnalysis().resolve_qc(sweeps_given=False) == "enforce"
+        assert LongSquareAnalysis().resolve_qc(sweeps_given=True) == "flag"
+        assert LongSquareAnalysis(sweep_ids="0:-50.0;1:50.0").resolve_qc() == "flag"
+        assert LongSquareAnalysis(qc_mode="enforce").resolve_qc(sweeps_given=True) == "enforce"
+        with pytest.raises(ValueError):
+            LongSquareAnalysis(qc_mode="strict").resolve_qc()
+
+
+class TestModule:
+    """LongSquareAnalysis end to end on synthetic passive cells (no spikes, so ipfx's spiking
+    features fail: the row keeps the run and the QC sheet and records the failure)."""
+
+    def _cd(self, *groups):
+        traces = [tr for g in groups for tr in g]
+        x, y, c = _arrays(traces)
+        return cellData(dataX=np.array(x, dtype=object) if len({len(a) for a in x}) > 1 else np.array(x),
+                        dataY=np.array(y), dataC=np.array(c))
+
+    def test_resolve_qc_find_flag(self):
+        from gigaseal.analysis import LongSquareAnalysis
+        m = LongSquareAnalysis(find_long_square_run=False)
+        assert m.resolve_qc() == "flag" and m.run_selection() == "given"
+        assert LongSquareAnalysis().run_selection() == "atlas"
+        assert LongSquareAnalysis(sweep_ids="1,2").run_selection() == "sweep_ids"
+
+    def test_atlas_selection_row(self):
+        from gigaseal.analysis import LongSquareAnalysis
+        cd = self._cd(synthetic_cell([-50, 50]), synthetic_cell([-50, -25, 25, 50], step=0.5, first_id=2))
+        res = LongSquareAnalysis().run(celldata=cd)
+        row = res.to_dataframe().iloc[0]
+        assert row["feature_schema"] == "atlas_v1" and row["run_selection"] == "atlas" and row["qc_mode"] == "enforce"
+        assert row["analyzed_sweeps"] == "0:-50.0;1:50.0"  # the 1 s run, not the larger 0.5 s one
+        assert row["error_stage"] == "features"  # passive cell: no spiking sweep
+        qc = res.sheets["long_square_qc"] if hasattr(res, "sheets") else res.to_sheets()["long_square_qc"]
+        assert sorted(set(qc["status"])) == ["other_run", "used"]
+
+    def test_given_sweeps_as_one_run(self):
+        from gigaseal.analysis import LongSquareAnalysis
+        cd = self._cd(synthetic_cell([-50, 50]), synthetic_cell([-30, 30], first_id=2, on=0.6))
+        row = LongSquareAnalysis(find_long_square_run=False).run(celldata=cd).to_dataframe().iloc[0]
+        assert row["run_selection"] == "given" and row["qc_mode"] == "flag"
+        assert row["analyzed_sweeps"] == "0:-50.0;1:50.0;2:-30.0;3:30.0"
+
+    def test_custom_params_and_no_run(self):
+        from gigaseal.analysis import LongSquareAnalysis
+        t = np.tile(np.arange(2000) / 1e4, (2, 1))
+        cd = cellData(dataX=t, dataY=np.full_like(t, -70.0), dataC=np.zeros_like(t))
+        row = LongSquareAnalysis(spike_thresh_frac=0.05).run(celldata=cd).to_dataframe().iloc[0]
+        assert row["feature_schema"] == "custom"
+        assert row["error_class"] == "NoLongSquareRun"

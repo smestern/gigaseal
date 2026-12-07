@@ -42,6 +42,9 @@ def run_batch(
     own recording, so the combined result holds one ``AnalysisResult`` per
     (file, protocol), raw rows carry a ``protocol`` column and the Summary
     sheet has one row per (file, protocol). Each NWB file is read once.
+    A module with ``protocol_scope = "all"`` instead gets one run per file
+    over every protocol matching *protocol_filter* (all of them by default),
+    and picks its own sweeps.
 
     Parameters
     ----------
@@ -237,6 +240,11 @@ def save_results(
 # Internal helpers
 # ======================================================================
 
+def _scope(module) -> str:
+    """``"each"``: one run per (file, protocol); ``"all"``: one run per file."""
+    return getattr(module, "protocol_scope", "each")
+
+
 def _is_nwb(filepath) -> bool:
     return str(filepath).lower().endswith(".nwb")
 
@@ -255,7 +263,8 @@ def _run_file(module, filepath, protocol_filter, selected_sweeps, extra_kwargs):
     Returns a list of results: one for an ABF file, one per protocol
     matching *protocol_filter* for an NWB file (loaded once, then each
     protocol is selected in turn), so a failure in one protocol does not
-    lose the others.
+    lose the others. A ``protocol_scope = "all"`` module gets one run over the
+    sweeps of every matching protocol of the NWB file instead.
     """
     if not _is_nwb(filepath):
         return [module.run(file=filepath, selected_sweeps=selected_sweeps,
@@ -265,6 +274,13 @@ def _run_file(module, filepath, protocol_filter, selected_sweeps, extra_kwargs):
     from ...loadFile import ALL_PROTOCOLS
 
     data = cellData(filepath, protocol=ALL_PROTOCOLS)
+    if _scope(module) == "all":
+        protocols = match_protocols(data.protocols, protocol_filter)
+        if not protocols:
+            return []
+        if protocol_filter:
+            data.setProtocol(protocols)
+        return [module.run(celldata=data, selected_sweeps=selected_sweeps, **extra_kwargs)]
     results = []
     for protocol in match_protocols(data.protocols, protocol_filter):
         try:
