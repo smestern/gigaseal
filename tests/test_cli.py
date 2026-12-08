@@ -83,3 +83,36 @@ class TestCLIRun:
             "--start", "0.1",
         )
         assert "Wrote" in r.stdout
+
+
+class TestCLIAtlasExport:
+    """long_square --atlas-csv and export-atlas: the patchOTDA CSV."""
+
+    pytestmark = pytest.mark.skipif(not HAS_DEMO, reason="demo ABF not present")
+
+    def test_atlas_csv_and_export_atlas(self, tmp_path):
+        pd = pytest.importorskip("pandas")
+        pytest.importorskip("ipfx")
+        atlas = tmp_path / "atlas.csv"
+        r = _run_cli("long_square", DEMO_ABF, "-o", str(tmp_path), "--tag", "t", "--atlas-csv", str(atlas))
+        assert "Wrote atlas CSV" in r.stdout
+        df = pd.read_csv(atlas)
+        assert df.columns[0] == "Cell ID" and df["Cell ID"].tolist() == ["demo_data_1"]
+        assert {"AP width (ms)", "AP amplitude (mV)", "feature_schema", "qc_flags"} <= set(df.columns)
+        assert df["feature_schema"].tolist() == ["atlas_v1"]
+
+        # the saved workbook (several sheets -> xlsx) converts to the same CSV
+        (results,) = tmp_path.glob("long_square_t.xlsx")
+        again = tmp_path / "again.csv"
+        r = _run_cli("export-atlas", str(results), "-o", str(again))
+        assert "Wrote atlas CSV" in r.stdout
+        pd.testing.assert_frame_equal(pd.read_csv(again), df)
+
+    def test_atlas_csv_rejects_other_modules(self, tmp_path):
+        r = _run_cli("subthreshold", DEMO_ABF, "-o", str(tmp_path), "--atlas-csv", str(tmp_path / "a.csv"),
+                     check=False)
+        assert r.returncode == 2 and "long_square" in r.stderr
+
+    def test_export_atlas_missing_file(self, tmp_path):
+        r = _run_cli("export-atlas", str(tmp_path / "nope.xlsx"), check=False)
+        assert r.returncode == 2

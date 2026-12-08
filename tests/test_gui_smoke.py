@@ -184,6 +184,41 @@ def test_results_panel_set_sheets_tabs(qapp):
         panel.deleteLater()
 
 
+def test_results_panel_export_for_patchotda(qapp, tmp_path, monkeypatch):
+    """The patchOTDA export is enabled for long square results only and writes the atlas CSV."""
+    from collections import OrderedDict
+    from gigaseal.gui.panels import results_panel as rp
+
+    panel = rp.ResultsPanel()
+    try:
+        panel.set_sheets(OrderedDict([("Raw", pd.DataFrame({"file": ["/d/a.abf"], "spike_count": [1]}))]), index_col=None)
+        assert not panel._btn_atlas.isEnabled() and panel.atlas_table() is None
+
+        raw = pd.DataFrame({"file": [str(tmp_path / "cell1.abf")], "feature_schema": ["atlas_v1"],
+                            "tau": [0.02], "qc_flags": [""]})
+        panel.set_sheets(OrderedDict([("long_square_qc", pd.DataFrame({"file": ["x"], "status": ["used"]})),
+                                      ("Summary", pd.DataFrame({"file": ["x"], "tau": [0.02]})),
+                                      ("Raw", raw)]), index_col=None)
+        assert panel._btn_atlas.isEnabled()
+
+        out = tmp_path / "atlas.csv"
+        asked = {}
+
+        def fake_dialog(parent, title, default, filt):
+            asked["default"] = default
+            return str(out), filt
+        monkeypatch.setattr(rp.QFileDialog, "getSaveFileName", fake_dialog)
+        assert panel.export_atlas() == str(out)
+        assert asked["default"] == str(tmp_path / f"{tmp_path.name}_atlas.csv")
+        df = pd.read_csv(out)
+        assert df["Cell ID"].tolist() == ["cell1"] and df["Membrane time constant (ms)"].tolist() == [20.0]
+
+        panel.clear()
+        assert not panel._btn_atlas.isEnabled()
+    finally:
+        panel.deleteLater()
+
+
 
 # ---------------------------------------------------------------------------
 # Multi-protocol NWB files: one list row per (file, protocol) recording

@@ -14,8 +14,8 @@ import pandas as pd
 import pytest
 
 from gigaseal.database.atlas import (
-    ATLAS_V1, AtlasParams, QC_FEATURE_BOUNDS, SCHEMA_PATH, feature_qc_flags, load_schema, rank_atlas,
-    to_atlas_frame,
+    ATLAS_V1, AtlasParams, QC_FEATURE_BOUNDS, SCHEMA_PATH, feature_qc_flags, find_atlas_table, is_atlas_table,
+    load_schema, rank_atlas, to_atlas_frame, write_atlas_csv,
 )
 
 DATA = os.path.join(os.path.dirname(__file__), "..", "data")
@@ -38,6 +38,23 @@ PATCHOTDA_FEATURE_MAP = [
     ("Membrane time constant (ms)", "tau", 1000.0),
     ("Threshold V (long square) (millivolts)", "ap_1_threshold_v_0_long_square", 1.0),
     ("Latency (ms)", "latency_0_long_square", 1000.0),
+]
+# derived for the app's upload features (AP peak - AP threshold)
+AP_AMPLITUDE = ("AP amplitude (mV)", ["ap_1_peak_v_0_long_square", "ap_1_threshold_v_0_long_square"], "difference")
+ATLAS_NAMES = [n for n, *_ in PATCHOTDA_FEATURE_MAP] + [AP_AMPLITUDE[0]]
+
+# patchOTDA's DANDI reference: the feature columns of patchOTDA/DANDI_ephys.csv
+PATCHOTDA_DANDI_COLUMNS = [
+    "AP amplitude (mV)", "AP fast trough (mV)", "AP peak (mV)", "AP threshold (mV)", "AP upstroke (mV/ms)",
+    "AP width (ms)", "F I curve slope", "Input resistance (MΩ)", "Latency (ms)", "Membrane time constant (ms)",
+    "Resting membrane potential (mV)", "Rheobase (pA)", "Sag ratio", "Threshold I (long square) (picoamps)",
+    "Threshold V (long square) (millivolts)", "Upstroke/downstroke ratio (long square)",
+]
+# the features the DANDI map (umap) was built from: dandi_scraper config.COLS_TO_KEEP
+DANDI_MAP_FEATURES = [
+    "input_resistance", "tau", "v_baseline", "sag_nearest_minus_100", "ap_1_threshold_v_0_long_square",
+    "ap_1_peak_v_0_long_square", "ap_1_upstroke_0_long_square", "ap_1_width_0_long_square",
+    "ap_1_fast_trough_v_0_long_square", "fi_linear_fit_slope", "latency_0_long_square",
 ]
 
 
@@ -141,8 +158,21 @@ class TestAtlasExport:
     def test_schema_matches_patchotda_feature_map(self):
         schema = load_schema()
         assert schema["version"] == ATLAS_V1.version
-        assert [(f["name"], f["column"], float(f["scale"])) for f in schema["features"]] == PATCHOTDA_FEATURE_MAP
+        plain = [f for f in schema["features"] if "column" in f]
+        derived = [f for f in schema["features"] if "columns" in f]
+        assert [(f["name"], f["column"], float(f["scale"])) for f in plain] == PATCHOTDA_FEATURE_MAP
+        assert [(f["name"], f["columns"], f["op"]) for f in derived] == [AP_AMPLITUDE]
         assert SCHEMA_PATH.parent.name == "database"
+
+    def test_matches_patchotda_dandi_reference(self):
+        # the export targets patchOTDA's DANDI map: exactly the DANDI reference's feature columns
+        assert sorted(f["name"] for f in load_schema()["features"]) == sorted(PATCHOTDA_DANDI_COLUMNS)
+
+    def test_covers_dandi_map_features(self):
+        read = set()
+        for f in load_schema()["features"]:
+            read.update(f.get("columns", [f.get("column")]))
+        assert set(DANDI_MAP_FEATURES) <= read
 
     def test_to_atlas_frame(self):
         df = pd.DataFrame({
@@ -151,13 +181,16 @@ class TestAtlasExport:
             "tau": [0.01, 0.02, None],
             "ap_1_width_0_long_square": [0.0005, "bad", 0.001],
             "rheobase_i": [50, 60, 70],
+            "ap_1_peak_v_0_long_square": [30.0, 20.0, None],
+            "ap_1_threshold_v_0_long_square": [-40.0, -35.0, -30.0],
             "feature_schema": ["atlas_v1", "atlas_v1", "custom"],
-            "qc_flags": ["", "tau>0.4", ""],
+            "qc_flags": ["", "tau>0.4", np.nan],
         })
         out = to_atlas_frame(df)
         assert out.index.name == "Cell ID"
         assert out.index.tolist() == ["cell1", "cell1_2", "cell2"]
-        assert list(out.columns) == [n for n, *_ in PATCHOTDA_FEATURE_MAP] + ["feature_schema", "qc_flags"]
+        assert list(out.columns) == ATLAS_NAMES + ["feature_schema", "qc_flags"]
+        np.testing.assert_allclose(out["AP amplitude (mV)"], [70, 55, np.nan])
         np.testing.assert_allclose(out["Membrane time constant (ms)"], [10, 20, np.nan])
         np.testing.assert_allclose(out["AP width (ms)"], [0.5, np.nan, 1.0])
         assert out["Latency (ms)"].isna().all()
@@ -170,6 +203,29 @@ class TestAtlasExport:
         assert out["Membrane time constant (ms)"].iloc[0] == pytest.approx(15)
         assert out["feature_schema"].tolist() == ["atlas_v1"]
         assert out["qc_flags"].tolist() == [""]
+        assert out["AP amplitude (mV)"].isna().all()
+
+    def test_filename_column(self):
+        # the web app's sheets carry "filename" (basename) instead of "file"
+        out = to_atlas_frame(pd.DataFrame({"filename": ["a.abf", "a.abf"], "tau": [0.01, 0.02]}))
+        assert out.index.tolist() == ["a", "a_2"]
+
+    def test_find_atlas_table(self):
+        raw = pd.DataFrame({"file": ["a.abf"], "tau": [0.01]})
+        other = pd.DataFrame({"file": ["a.abf"], "n_spikes": [3]})
+        assert find_atlas_table({"long_square_qc": other, "Summary": raw, "Raw": raw}) is raw
+        assert find_atlas_table({"spike · Raw": other, "long_square · Raw": raw, "Cell Summary": raw}) is raw
+        assert find_atlas_table({"Summary": raw, "Raw": other}) is None
+        assert is_atlas_table(raw) and not is_atlas_table(other) and not is_atlas_table(None)
+
+    def test_write_atlas_csv(self, tmp_path):
+        df = pd.DataFrame({"file": ["/x/c1.nwb"], "tau": [0.01], "qc_flags": [""]})
+        path = write_atlas_csv(df, tmp_path / "out.csv")
+        back = pd.read_csv(path)
+        assert list(back.columns) == ["Cell ID"] + ATLAS_NAMES + ["feature_schema", "qc_flags"]
+        assert back["Cell ID"].tolist() == ["c1"] and back["Membrane time constant (ms)"].tolist() == [10.0]
+        with pytest.raises(ValueError):
+            write_atlas_csv(pd.DataFrame({"file": ["a"], "n_spikes": [1]}), tmp_path / "bad.csv")
 
 
 # ======================================================================
@@ -466,3 +522,48 @@ class TestModule:
         row = LongSquareAnalysis(spike_thresh_frac=0.05).run(celldata=cd).to_dataframe().iloc[0]
         assert row["feature_schema"] == "custom"
         assert row["error_class"] == "NoLongSquareRun"
+
+
+# ======================================================================
+# Golden parity with the DANDI scraper (needs a local dandiset cache)
+# ======================================================================
+
+GOLDEN = os.path.join(os.path.dirname(__file__), "test_data", "atlas_golden.csv")
+DANDI_CACHE = os.environ.get("GIGASEAL_DANDI_CACHE")
+# not compared: ids, the generator's note, the atlas's stimulus_name (sweep 0's description,
+# gigaseal names the protocols of the sweeps used) and free-text error messages
+GOLDEN_SKIP = {"specimen_id", "golden_reason", "stimulus_name", "error_message"}
+# settings the scraper writes only once features succeed; gigaseal records them on failures too
+GOLDEN_PROVENANCE = {"spike_thresh_frac", "stim_start_lead_s", "dvdt_filter_hz"}
+
+
+def _golden_rows():
+    if not os.path.exists(GOLDEN):
+        return []
+    return pd.read_csv(GOLDEN).to_dict("records")
+
+
+def _same(expected, got):
+    if expected is None or (isinstance(expected, float) and np.isnan(expected)):
+        return got is None or (isinstance(got, float) and np.isnan(got))
+    try:
+        return bool(np.isclose(float(expected), float(got), rtol=1e-9, atol=0))
+    except (TypeError, ValueError):
+        return str(expected) == str(got)
+
+
+@pytest.mark.skipif(not DANDI_CACHE, reason="set GIGASEAL_DANDI_CACHE to the dandiset cache root to run atlas parity")
+@pytest.mark.parametrize("golden", _golden_rows(), ids=lambda r: r["golden_reason"])
+def test_matches_atlas(golden):
+    """LongSquareAnalysis reproduces the DANDI scraper's row (tools/make_gigaseal_golden.py)."""
+    from gigaseal.analysis import LongSquareAnalysis, run_batch
+
+    path = os.path.join(DANDI_CACHE, golden["specimen_id"])
+    if not os.path.exists(path):
+        pytest.skip(f"{golden['specimen_id']} not in the cache")
+    row = run_batch(LongSquareAnalysis(), [path]).to_dataframe().iloc[0].to_dict()
+    failed = isinstance(golden.get("error_stage"), str)
+    diffs = {k: (v, row.get(k)) for k, v in golden.items()
+             if k not in GOLDEN_SKIP and not _same(v, row.get(k))
+             and not (failed and k in GOLDEN_PROVENANCE and _same(v, None))}
+    assert not diffs, diffs

@@ -34,6 +34,13 @@ PRESETS: List[Dict[str, Any]] = [
         "modules": ["qc", "rmp", "subthreshold", "spike"],
     },
     {
+        "id": "atlas_long_square",
+        "label": "DANDI atlas features (long square)",
+        "description": "Long square features computed as in the DANDI intra-ephys atlas, one "
+        "row per cell, with a per-sweep QC sheet and a CSV for mapping in patchOTDA.",
+        "modules": ["long_square"],
+    },
+    {
         "id": "spike_finder_legacy",
         "label": "Spike finder (desktop layout)",
         "description": "The legacy desktop spike-finder output: Spike Count "

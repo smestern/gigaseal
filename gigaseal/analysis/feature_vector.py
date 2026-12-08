@@ -17,22 +17,5 @@ class FeatureVectorAnalysis(AnalysisBase):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
 
-    def run(self, data):
-        """
-        Run the feature vector analysis on the provided data.
-
-        Parameters
-        ----------
-        data : dict
-            The input data for analysis.
-
-        Returns
-        -------
-        feature_vectors : np.ndarray
-            The computed feature vectors.
-        """
-        
-        # Placeholder for actual feature extraction logic
-        from ipfx import feature_extractor
-        
-        return feature_vectors
+    def analyze(self, x,y,c, celldata=None, **kwargs):
+        raise NotImplementedError("FeatureVectorAnalysis is not yet implemented")

@@ -338,6 +338,35 @@ def test_preset_cell_summary_and_exports(lab_app):
     assert set(header[1:-1]) <= {"protocol"}
 
 
+def test_atlas_preset_listed(public_app):
+    presets = {p["id"]: p for p in public_app.test_client().get("/api/presets").get_json()}
+    assert presets["atlas_long_square"]["modules"] == ["long_square"]
+
+
+@pytest.mark.skipif(not DEMO_ABF.is_file(), reason="bundled demo ABF missing")
+def test_atlas_preset_patchotda_csv(lab_app):
+    pytest.importorskip("ipfx")
+    client = lab_app.test_client()
+    _upload_demo(client)
+    job = _run_job(client, {"preset": "atlas_long_square"})
+    assert job["atlas_csv"] is True
+    assert "long_square_qc" in [s["name"] for s in job["sheets"]]
+
+    r = client.get(f"/api/jobs/{job['job_id']}/export/atlas.csv")
+    assert r.status_code == 200
+    assert "_atlas.csv" in r.headers["Content-Disposition"]
+    lines = r.data.decode("utf-8").splitlines()
+    header = lines[0].split(",")
+    assert header[0] == "Cell ID" and header[-2:] == ["feature_schema", "qc_flags"]
+    assert "AP amplitude (mV)" in header
+    assert lines[1].startswith(DEMO_ABF.stem + ",")  # one row per cell, id = file stem
+
+    # a job without long square results has nothing to export
+    other = _run_job(client, {"preset": "passive"})
+    assert other["atlas_csv"] is False
+    assert client.get(f"/api/jobs/{other['job_id']}/export/atlas.csv").status_code == 404
+
+
 @pytest.mark.skipif(not DEMO_ABF.is_file(), reason="bundled demo ABF missing")
 def test_legacy_spike_uses_desktop_sheet_layout(lab_app):
     from gigaseal.featureExtractor import running_lab

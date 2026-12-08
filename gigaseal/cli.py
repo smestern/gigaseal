@@ -210,6 +210,21 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Overwrite existing YAML file without prompting",
     )
 
+    # --- export-atlas ---------------------------------------------------
+    p_atlas = sub.add_parser(
+        "export-atlas",
+        help="Convert saved long_square results to the patchOTDA (DANDI atlas) CSV",
+    )
+    p_atlas.add_argument("results", help="Results file written by gigaseal (.xlsx or .csv)")
+    p_atlas.add_argument(
+        "-o", "--output", default=None,
+        help="Output CSV path (default: <results>_atlas.csv)",
+    )
+    p_atlas.add_argument(
+        "--sheet", default=None,
+        help="Workbook sheet holding the long_square Raw table (default: found automatically)",
+    )
+
     return parser
 
 
@@ -245,6 +260,10 @@ def _add_batch_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--config", type=str, default=None,
         help="JSON file of parameter overrides (merged before --set / flags)",
+    )
+    parser.add_argument(
+        "--atlas-csv", default=None, metavar="PATH",
+        help="Also write the patchOTDA (DANDI atlas) CSV here (long_square only)",
     )
 
 
@@ -366,6 +385,44 @@ def _cmd_run_module(args: argparse.Namespace, module_name: str) -> int:
 
     path = save_results(result, args.output, tag=args.tag, fmt=args.format)
     print(f"Wrote {len(df)} row(s) to {path}")
+
+    if getattr(args, "atlas_csv", None):
+        from .database.atlas import write_atlas_csv
+        try:
+            atlas_path = write_atlas_csv(df, args.atlas_csv)
+        except ValueError as exc:
+            print(f"error: --atlas-csv: {exc}", file=sys.stderr)
+            return 2
+        print(f"Wrote atlas CSV for patchOTDA to {atlas_path}")
+    return 0
+
+
+def _cmd_export_atlas(args: argparse.Namespace) -> int:
+    """Write the patchOTDA CSV from a saved long_square results file."""
+    import pandas as pd
+    from .database.atlas import find_atlas_table, is_atlas_table, write_atlas_csv
+
+    src = Path(args.results)
+    if not src.exists():
+        print(f"error: {src} does not exist", file=sys.stderr)
+        return 2
+    if src.suffix.lower() in (".xlsx", ".xls"):
+        sheets = pd.read_excel(src, sheet_name=None)
+        if args.sheet is not None:
+            if args.sheet not in sheets:
+                print(f"error: no sheet {args.sheet!r} in {src} (sheets: {list(sheets)})", file=sys.stderr)
+                return 2
+            df = sheets[args.sheet]
+        else:
+            df = find_atlas_table(sheets)
+    else:
+        df = pd.read_csv(src)
+    if df is None or not is_atlas_table(df):
+        print(f"error: no long_square results in {src}: run `gigaseal long_square` first", file=sys.stderr)
+        return 2
+    out = Path(args.output) if args.output else src.with_name(f"{src.stem}_atlas.csv")
+    write_atlas_csv(df, out)
+    print(f"Wrote atlas CSV for patchOTDA ({len(df)} cell(s)) to {out}")
     return 0
 
 
@@ -631,6 +688,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _cmd_organize_by_protocol(args)
     if args.command == "convert-config":
         return _cmd_convert_config(args)
+    if args.command == "export-atlas":
+        return _cmd_export_atlas(args)
 
     # Otherwise it must be one of the auto-generated per-module subcommands.
     if get(args.command) is not None:

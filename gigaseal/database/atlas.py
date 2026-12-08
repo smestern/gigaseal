@@ -11,6 +11,7 @@ numpy / pandas only, so this module works without ipfx.
 """
 import json
 from dataclasses import dataclass, asdict
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -138,22 +139,48 @@ SCHEMA_PATH = Path(__file__).with_name("atlas_schema_v1.json")
 
 
 def load_schema(path=SCHEMA_PATH) -> dict:
-    """The atlas schema: {"version", "index", "features": [{"name", "column", "scale"}, ...]}."""
+    """The atlas schema: {"version", "index", "features": [...]}. A feature is either
+    {"name", "column", "scale"} (a renamed, rescaled column) or {"name", "columns": [a, b],
+    "op": "difference", "scale"} (derived: (a - b) * scale)."""
     with open(path, encoding="utf-8") as f:
         return json.load(f)
 
 
+@lru_cache(maxsize=1)
+def _default_schema() -> dict:
+    return load_schema()
+
+
+#columns that hold the data file, in gigaseal results ("filename" in the web app's sheets)
+_FILE_COLUMNS = ("file", "filename")
+
+
 def _cell_ids(df: pd.DataFrame) -> pd.Index:
-    """One id per row: the file stem from the "file" column, with _2, _3, ... appended to repeats.
-    Falls back to the frame's own index if there is no "file" column."""
-    if "file" not in df.columns:
+    """One id per row: the file stem from the "file" (or "filename") column, with _2, _3, ...
+    appended to repeats. Falls back to the frame's own index if there is no such column."""
+    col = next((c for c in _FILE_COLUMNS if c in df.columns), None)
+    if col is None:
         return pd.Index(df.index.astype(str))
-    stems = [Path(str(f).replace("\\", "/")).stem for f in df["file"]]
+    stems = [Path(str(f).replace("\\", "/")).stem for f in df[col]]
     seen, ids = {}, []
     for s in stems:
         seen[s] = seen.get(s, 0) + 1
         ids.append(s if seen[s] == 1 else f"{s}_{seen[s]}")
     return pd.Index(ids)
+
+
+def _numeric(df, col):
+    if col in df.columns:
+        return pd.to_numeric(df[col], errors="coerce").to_numpy(dtype=float)
+    return np.full(len(df), np.nan)
+
+
+def _schema_columns(schema) -> set:
+    """Every input column the schema reads."""
+    cols = set()
+    for f in schema["features"]:
+        cols.update(f["columns"] if "columns" in f else [f["column"]])
+    return cols
 
 
 def to_atlas_frame(df: pd.DataFrame, schema=None) -> pd.DataFrame:
@@ -162,17 +189,53 @@ def to_atlas_frame(df: pd.DataFrame, schema=None) -> pd.DataFrame:
     Index: file stem (made unique). Features missing from df, or not numeric, become NaN.
     Keeps feature_schema (the schema version if df has none) and qc_flags, so patchOTDA can
     warn about, or drop, cells extracted with non-atlas settings or flagged values."""
-    schema = schema or load_schema()
+    schema = schema or _default_schema()
     out = pd.DataFrame(index=_cell_ids(df))
     for f in schema["features"]:
-        col = f["column"]
-        if col in df.columns:
-            values = pd.to_numeric(df[col], errors="coerce").to_numpy(dtype=float)
+        if "columns" in f:
+            if f.get("op") != "difference" or len(f["columns"]) != 2:
+                raise ValueError(f"unsupported derived feature in the atlas schema: {f}")
+            a, b = f["columns"]
+            values = _numeric(df, a) - _numeric(df, b)
         else:
-            values = np.full(len(df), np.nan)
+            values = _numeric(df, f["column"])
         out[f["name"]] = values * f["scale"]
     out["feature_schema"] = (df["feature_schema"].to_numpy() if "feature_schema" in df.columns
                              else schema["version"])
-    out["qc_flags"] = df["qc_flags"].to_numpy() if "qc_flags" in df.columns else ""
+    out["qc_flags"] = df["qc_flags"].fillna("").to_numpy() if "qc_flags" in df.columns else ""
     out.index.name = schema["index"]
     return out
+
+
+def is_atlas_table(df, schema=None) -> bool:
+    """True if df is a long square feature table: it has the feature_schema column every
+    LongSquareAnalysis row carries (even when the features failed), or a column the schema reads."""
+    if df is None:
+        return False
+    cols = set(df.columns)
+    return "feature_schema" in cols or bool(_schema_columns(schema or _default_schema()) & cols)
+
+
+def find_atlas_table(sheets: dict, schema=None):
+    """The long square feature table among a results workbook's sheets: "Raw" from a long square
+    run, or "<module> · Raw" from a multi-module web job; None if there is none. Summary sheets
+    are never used: they drop the text columns (feature_schema, qc_flags)."""
+    schema = schema or _default_schema()
+    names = [n for n in sheets if n == "Raw" or str(n).endswith("· Raw")]
+    names.sort(key=lambda n: (not str(n).startswith("long_square"), n != "Raw"))
+    for name in names:
+        if is_atlas_table(sheets[name], schema):
+            return sheets[name]
+    return None
+
+
+def write_atlas_csv(df: pd.DataFrame, path, schema=None) -> Path:
+    """Write the patchOTDA CSV for a long square feature table: "Cell ID" first, then the atlas
+    reference columns, feature_schema and qc_flags. Raises ValueError if df is not a long square
+    table (none of the schema's columns)."""
+    schema = schema or _default_schema()
+    if not is_atlas_table(df, schema):
+        raise ValueError("no long square atlas features in this table: run the long_square analysis first")
+    path = Path(path)
+    to_atlas_frame(df, schema).to_csv(path, encoding="utf-8")
+    return path

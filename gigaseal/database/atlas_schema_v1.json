@@ -16,6 +16,7 @@
     {"name": "AP upstroke (mV/ms)",                     "column": "ap_1_upstroke_0_long_square",                   "scale": 1},
     {"name": "Membrane time constant (ms)",             "column": "tau",                                           "scale": 1000},
     {"name": "Threshold V (long square) (millivolts)",  "column": "ap_1_threshold_v_0_long_square",                "scale": 1},
-    {"name": "Latency (ms)",                            "column": "latency_0_long_square",                         "scale": 1000}
+    {"name": "Latency (ms)",                            "column": "latency_0_long_square",                         "scale": 1000},
+    {"name": "AP amplitude (mV)",                       "columns": ["ap_1_peak_v_0_long_square", "ap_1_threshold_v_0_long_square"], "op": "difference", "scale": 1}
   ]
 }

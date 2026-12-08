@@ -69,6 +69,11 @@ class Job:
             return next(iter(self.sheets.values()))
         return self.sheets.get(name)
 
+    def _has_atlas_table(self) -> bool:
+        from gigaseal.database.atlas import find_atlas_table
+
+        return bool(self.sheets) and find_atlas_table(self.sheets) is not None
+
     def to_dict(self) -> dict:
         first = self.sheet()
         return {
@@ -91,6 +96,8 @@ class Job:
                 {"name": name, "columns": [str(c) for c in df.columns], "row_count": int(len(df))}
                 for name, df in self.sheets.items()
             ],
+            # a long square table to export for patchOTDA (/export/atlas.csv)
+            "atlas_csv": self.status == "done" and self._has_atlas_table(),
             # Primary-sheet shortcuts (kept for older clients).
             "columns": [str(c) for c in first.columns] if first is not None else [],
             "row_count": int(len(first)) if first is not None else 0,

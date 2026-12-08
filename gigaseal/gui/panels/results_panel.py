@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
+    QMessageBox,
     QPushButton,
     QTableView,
     QTabWidget,
@@ -72,6 +73,11 @@ class ResultsPanel(QWidget):
         self._btn_xlsx = QPushButton("Export Excel")
         self._btn_xlsx.clicked.connect(lambda: self._export("xlsx"))
         btn_row.addWidget(self._btn_xlsx)
+        self._btn_atlas = QPushButton("Export for patchOTDA…")
+        self._btn_atlas.setToolTip("Long square results as the DANDI atlas CSV the patchOTDA app maps")
+        self._btn_atlas.clicked.connect(lambda: self.export_atlas())
+        self._btn_atlas.setEnabled(False)
+        btn_row.addWidget(self._btn_atlas)
 
         # Open results file
         self._btn_open = QPushButton("Open Results…")
@@ -121,6 +127,7 @@ class ResultsPanel(QWidget):
                 continue
             table = self._make_table(df, index_col)
             self._tabs.addTab(table, str(name))
+        self._btn_atlas.setEnabled(self.atlas_table() is not None)
 
     def set_dataframe(self, df: pd.DataFrame, index_col: str | None = "filename"):
         """Replace the view with a single-tab table (back-compat shim)."""
@@ -144,6 +151,44 @@ class ResultsPanel(QWidget):
         self._tabs.clear()
         self._tables.clear()
         self._models.clear()
+        self._btn_atlas.setEnabled(False)
+
+    def atlas_table(self) -> Optional[pd.DataFrame]:
+        """The long square feature table among the shown sheets (its Raw sheet), or None."""
+        from gigaseal.database.atlas import find_atlas_table, is_atlas_table
+
+        sheets = self.get_sheets()
+        table = find_atlas_table(sheets)
+        if table is None:  # a single results table, e.g. a CSV opened with Open Results…
+            df = self.get_dataframe()
+            table = df if is_atlas_table(df) else None
+        return table
+
+    def export_atlas(self, path: Optional[str] = None) -> Optional[str]:
+        """Write the patchOTDA CSV for the long square results; asks for a path if none is given.
+        Returns the path written, or None."""
+        from gigaseal.database.atlas import write_atlas_csv
+
+        df = self.atlas_table()
+        if df is None:
+            QMessageBox.information(self, "Export for patchOTDA",
+                                    "These results have no long square table: run the "
+                                    "Long Square (atlas features) analysis first.")
+            return None
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(self, "Export for patchOTDA", self._default_atlas_path(df),
+                                                  "CSV Files (*.csv)")
+            if not path:
+                return None
+        return str(write_atlas_csv(df, path))
+
+    @staticmethod
+    def _default_atlas_path(df) -> str:
+        """<data folder>/<folder name>_atlas.csv for the first file in the table, else ''."""
+        if "file" not in df.columns or df.empty:
+            return ""
+        folder = os.path.dirname(str(df["file"].iloc[0]))
+        return os.path.join(folder, f"{os.path.basename(folder) or 'results'}_atlas.csv") if folder else ""
 
     # ------------------------------------------------------------------
     # Slots

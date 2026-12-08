@@ -824,6 +824,11 @@ function renderResults(job) {
   for (const id of ["#export-xlsx", "#export-zip", "#export-csv", "#features-btn"]) {
     $(id).disabled = !(job.sheets || []).length;
   }
+  const atlas = $("#export-atlas");
+  if (atlas) {
+    atlas.hidden = !job.atlas_csv;
+    atlas.disabled = !job.atlas_csv;
+  }
   if ((job.sheets || []).length) showSheet(job.sheets[0].name);
 }
 
@@ -1030,13 +1035,25 @@ async function exportResults(format) {
   if (!job) return;
   const body = { format, columns: selectedColumnsBySheet() };
   if (format === "csv") body.sheet = state.sheet;
+  await download(`/api/jobs/${job.job_id}/export`, `gigaseal_results.${format}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+async function exportAtlas() {
+  const job = state.job;
+  if (!job) return;
+  await download(`/api/jobs/${job.job_id}/export/atlas.csv`, "gigaseal_atlas.csv",
+                 { credentials: "same-origin" });
+}
+
+// fetch url and save the response as a file (name from Content-Disposition, else fallbackName)
+async function download(url, fallbackName, init) {
   try {
-    const r = await fetch(`/api/jobs/${job.job_id}/export`, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
+    const r = await fetch(url, init);
     if (!r.ok) {
       let msg = r.statusText;
       try { msg = (await r.json()).error || msg; } catch { /* non-JSON */ }
@@ -1047,7 +1064,7 @@ async function exportResults(format) {
     const m = cd.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = m ? decodeURIComponent(m[1]) : `gigaseal_results.${format}`;
+    a.download = m ? decodeURIComponent(m[1]) : fallbackName;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -1060,6 +1077,7 @@ async function exportResults(format) {
 $("#export-xlsx")?.addEventListener("click", () => exportResults("xlsx"));
 $("#export-zip")?.addEventListener("click", () => exportResults("zip"));
 $("#export-csv")?.addEventListener("click", () => exportResults("csv"));
+$("#export-atlas")?.addEventListener("click", () => exportAtlas());
 
 init().catch((e) => {
   console.error(e);

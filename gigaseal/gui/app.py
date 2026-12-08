@@ -116,6 +116,9 @@ class MainWindow(QMainWindow):
         act_open_results = file_menu.addAction("Open Results…")
         act_open_results.triggered.connect(self._results_panel._open_results_file)
 
+        act_atlas = file_menu.addAction("Export for patchOTDA…")
+        act_atlas.triggered.connect(lambda: self._results_panel.export_atlas())
+
         file_menu.addSeparator()
         act_exit = file_menu.addAction("Exit")
         act_exit.triggered.connect(self.close)

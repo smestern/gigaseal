@@ -650,6 +650,24 @@ def _register_routes(
         job = _finished_job(job_id)
         return _send_export(job, fmt, job.sheets, request.args.get("sheet"))
 
+    @app.get("/api/jobs/<job_id>/export/atlas.csv")
+    def api_job_export_atlas(job_id: str):
+        """The patchOTDA (DANDI atlas) CSV of a job's long square results: one row per cell,
+        "Cell ID" then the atlas reference columns, feature_schema and qc_flags."""
+        from gigaseal.database.atlas import find_atlas_table, to_atlas_frame
+
+        job = _finished_job(job_id)
+        df = find_atlas_table(job.sheets)
+        if df is None:
+            abort(404, description="this job has no long square results to export for patchOTDA")
+        data = to_atlas_frame(df).to_csv().encode("utf-8")
+        return send_file(
+            io.BytesIO(data),
+            mimetype=_EXPORT_MIMETYPES["csv"],
+            as_attachment=True,
+            download_name=f"gigaseal_{job.label}_{job.job_id}_atlas.csv",
+        )
+
     @app.post("/api/jobs/<job_id>/export")
     def api_job_export_selection(job_id: str):
         """Export with a feature selection.
