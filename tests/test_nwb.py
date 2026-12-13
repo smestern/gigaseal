@@ -226,6 +226,53 @@ class TestLoadNWB:
         assert list_protocols(nwb_path) == ["Long Pulse", "Short Pulse"]
 
 
+def add_non_icephys_series(path):
+    """Add what an ecephys+icephys file (e.g. DANDI 000294) or a MIES file with TTL channels holds
+    beside the sweeps: a multi-channel ElectricalSeries in /acquisition (no sweep_number, sorts
+    before the sweeps) and a TTL TimeSeries in /stimulus/presentation reusing a sweep's number.
+    Either one used to push pairing off sweep_number and onto position."""
+    with h5py.File(path, "a") as f:
+        es = f["acquisition"].create_group("ElectricalSeries_run1")
+        es.attrs["neurodata_type"] = "ElectricalSeries"
+        es.create_dataset("data", data=np.zeros((50, 8), dtype=np.uint16))
+        _write_series(f["stimulus"]["presentation"], "TTL_1", data=np.zeros(100), unit="volts",
+                      rate=10_000.0, neurodata_type="TimeSeries", protocol="TTL", sweep_number=SWEEPS[0][1])
+        #an untyped 2-D series is not a sweep either
+        f["acquisition"].create_group("AAA_untyped").create_dataset("data", data=np.zeros((10, 3)))
+    return path
+
+
+class TestNonIcephysSeries:
+    @pytest.fixture
+    def mixed_path(self, nwb_path):
+        return add_non_icephys_series(nwb_path)
+
+    def test_ignored_and_pairing_unchanged(self, mixed_path, caplog):
+        with caplog.at_level(logging.WARNING, logger="gigaseal.loadFile.loadNWB"):
+            _, y, c, obj = loadNWB(mixed_path, return_obj=True, protocol=ALL_PROTOCOLS)
+        assert "pairing them by position" not in caplog.text
+        assert obj.sweepCount == len(SWEEPS)
+        keys = {m["resp_key"] for m in obj.sweepMetadata} | {m["stim_key"] for m in obj.sweepMetadata}
+        assert not keys & {"ElectricalSeries_run1", "TTL_1", "AAA_untyped"}
+        assert obj.protocols == ["Long Pulse", "Short Pulse"]
+        if "no_sweep_number" not in mixed_path:
+            assert obj.sweepNumbers == [n for _, n, _ in SWEEPS]
+        for (protocol, _, amp), yi, ci in zip(SWEEPS, y, c):
+            assert _step_amp(ci, protocol) == pytest.approx(amp * 1e-12)
+            assert _step_amp(yi, protocol) - yi[0] == pytest.approx(amp * 1e-12 * R_INPUT, abs=1e-6)
+
+    def test_untyped_1d_series_still_loaded(self, tmp_path):
+        #older writers may leave neurodata_type off; a 1-D series is still taken as a sweep
+        path = write_multiprotocol_nwb(tmp_path / "untyped.nwb")
+        with h5py.File(path, "a") as f:
+            for grp in (f["acquisition"], f["stimulus"]["presentation"]):
+                for k in grp:
+                    if "neurodata_type" in grp[k].attrs:
+                        del grp[k].attrs["neurodata_type"]
+        *_, obj = loadNWB(path, return_obj=True, protocol=ALL_PROTOCOLS)
+        assert obj.sweepCount == len(SWEEPS)
+
+
 # ======================================================================
 # 2) cellData
 # ======================================================================

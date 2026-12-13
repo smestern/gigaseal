@@ -125,9 +125,35 @@ def _natural_key(name):
     return [int(tok) if tok.isdigit() else tok for tok in re.split(r"(\d+)", name)]
 
 
+#: NWB core icephys series types (PatchClampSeries and its subclasses). Either kind is accepted in
+#: either group: some writers file a stimulus type under /acquisition or the reverse.
+_ICEPHYS_TYPES = {"PatchClampSeries", "CurrentClampSeries", "IZeroClampSeries", "VoltageClampSeries",
+                  "CurrentClampStimulusSeries", "VoltageClampStimulusSeries"}
+
+
 def _series_keys(group):
     """Names of the TimeSeries groups (anything holding a 'data' dataset) in an HDF5 group."""
     return [k for k in group.keys() if isinstance(group[k], h5py.Group) and "data" in group[k]]
+
+
+def _is_icephys_series(series):
+    """True for an intracellular sweep: a PatchClampSeries type, or, if the series carries no
+    neurodata_type, 1-D data. Anything else in /acquisition or /stimulus/presentation
+    (ElectricalSeries, ImageSeries, TTL TimeSeries, ...) is not a sweep: it would break the
+    sweep_number pairing and, for multi-channel extracellular data, cannot be held in memory."""
+    ntype = _decode(series.attrs.get("neurodata_type"))
+    if isinstance(ntype, str) and ntype:
+        return ntype in _ICEPHYS_TYPES
+    return series["data"].ndim == 1
+
+
+def _icephys_keys(group, file_path=""):
+    keys = _series_keys(group)
+    kept = [k for k in keys if _is_icephys_series(group[k])]
+    if len(kept) < len(keys):
+        dropped = [k for k in keys if k not in set(kept)]
+        log.info(f"{file_path}: ignoring {len(dropped)} non-icephys series in {group.name}: {dropped[:5]}")
+    return kept
 
 
 def _sweep_number(series):
@@ -155,14 +181,15 @@ def _pair_sweeps(f, file_path=""):
 
     Pairs by sweep_number when it is present and unique on both sides (the NWB link between a
     response and its stimulus), otherwise by identical series name, otherwise (legacy) by
-    position in the naturally sorted key lists. Unpaired series are skipped.
+    position in the naturally sorted key lists. Unpaired series are skipped. Only icephys series
+    take part (_is_icephys_series): e.g. the ElectricalSeries of an ecephys+icephys file are ignored.
     """
     if "acquisition" not in f or "stimulus" not in f or "presentation" not in f["stimulus"]:
         log.warning(f"{file_path}: no acquisition or stimulus/presentation group, no sweeps found")
         return []
     acq, stim = f["acquisition"], f["stimulus"]["presentation"]
-    acq_keys = sorted(_series_keys(acq), key=_natural_key)
-    stim_keys = sorted(_series_keys(stim), key=_natural_key)
+    acq_keys = sorted(_icephys_keys(acq, file_path), key=_natural_key)
+    stim_keys = sorted(_icephys_keys(stim, file_path), key=_natural_key)
     acq_sn = {k: _sweep_number(acq[k]) for k in acq_keys}
     stim_sn = {k: _sweep_number(stim[k]) for k in stim_keys}
 
