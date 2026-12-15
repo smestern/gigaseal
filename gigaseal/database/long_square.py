@@ -22,8 +22,9 @@ import ipfx.feature_vectors as fv
 
 from gigaseal.database.protocol_detect import (
     nwb_traces, celldata_traces, _group_long_square_runs, match_protocol,
-    get_stim_characteristics, QC_voltage_data,
+    QC_voltage_data,
 )
+from gigaseal.ipfxPatch import get_stim_characteristics
 
 log = logging.getLogger(__name__)
 

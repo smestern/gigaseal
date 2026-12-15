@@ -95,7 +95,7 @@ def _compare_dataframes(df_known, df_test, cols_to_skip=None, threshold=0.01):
         if pd.api.types.is_numeric_dtype(df_known[col]):
             col1 = np.nan_to_num(df_known[col].to_numpy(dtype=float), nan=-999)
             col2 = np.nan_to_num(df_test[col].to_numpy(dtype=float), nan=-999)
-            mpe = np.nanmean(np.abs(col1 - col2) / np.where(col1 == 0, 1, col1))
+            mpe = np.nanmean(np.abs(col1 - col2) / np.where(col1 == 0, 1, np.abs(col1)))
             if mpe >= threshold:
                 unequal_cols.append(col)
                 diffs.append(mpe)

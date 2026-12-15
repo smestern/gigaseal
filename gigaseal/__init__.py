@@ -16,6 +16,7 @@ __version__ = "1.0.0b1"
 #only call if ipfx is not installed #this was an old issue and should
 try:
     import ipfx
+    from . import ipfxPatch
 except ImportError:
     import warnings
     warnings.warn("ipfx is not installed. Some features may not be available.")

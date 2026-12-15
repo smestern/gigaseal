@@ -174,14 +174,13 @@ def find_hyperpolarization_segment(dataT, dataI, lowerlim, upperlim):
         upperlim (float): Upper limit for the hyperpolarization segment.
     """
     #copy dataI so we dont change the original
-    dataI = dataI.copy()
-    #clip greater than 0 to 0
-    dataI[dataI>0] = 0
-    #find the first point where the current is negative
-    downwardinfl = np.nonzero(np.where(dataI<0, dataI, 0))[0][0]
-    #find the last point where the current is negative
-    upwardinfl = np.nonzero(np.where(dataI<0, dataI, 0))[0][-1]
-    return downwardinfl, upwardinfl
+    neg = np.r_[0, (np.asarray(dataI) < 0).astype(int), 0]
+    edges = np.diff(neg)
+    starts, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1) - 1
+    k = np.argmax(ends - starts)              # longest negative stretch
+    if dataT[ends[k]] - dataT[starts[k]] < 0.1:   # only a test pulse
+        raise ValueError("no hyperpolarizing step")
+    return starts[k], ends[k]
 
 
 def sample_rate_hz(t):

@@ -11,6 +11,8 @@ import logging
 import numpy as np
 import scipy.stats
 import scipy.ndimage
+from scipy.optimize import curve_fit
+from scipy.signal import savgol_filter
 
 import ipfx
 import ipfx.json_utilities as ju
@@ -108,53 +110,6 @@ def _longest_stim_epoch(i, di_idx, thr):
     return best
 
 
-def get_stim_characteristics(i, t, test_pulse=True, start_epoch=None, end_epoch=None, test_pulse_length=0.250):
-    """
-    Identify the start time, duration, amplitude, start index, and end index of a general stimulus.
-    """
-    # noise-robust edge detection instead of flagging every nonzero diff
-    di_idx, thr = find_step_transitions(i)
-
-    if len(di_idx) == 0:    # if no stimulus is found
-        return None, None, 0.0, None, None
-
-    start_idx = di_idx[0] + 1   # shift by one to compensate for diff()
-    end_idx = di_idx[-1]
-
-    #here we will check for test pulses and skip them if present.
-    #test pulses can come before OR after the main stimulus (e.g. dandiset 001261 has a
-    #trailing -20pA test pulse), so we split the command into excursions away from baseline
-    #and keep the longest one as the stimulus
-    if test_pulse and len(di_idx) > 3: # if there are more than 3 up/down transitions, there is probably a test pulse
-        epoch = _longest_stim_epoch(i, di_idx, thr)
-        if epoch is not None:
-            start_idx, end_idx = epoch
-    if start_idx >= end_idx: # sweep has been cut off before stimulus end
-        return None, None, 0.0, None, None
-
-    start_time = float(t[start_idx])
-    duration = float(t[end_idx] - t[start_idx-1])
-
-    #measure amplitude relative to the holding current, not raw command
-    stim = i[start_idx:end_idx+1] - _holding_current(i, start_idx)
-
-    peak_high = max(stim)
-    peak_low = min(stim)
-
-    if abs(peak_high) > abs(peak_low):
-        amplitude = float(peak_high)
-    else:
-        amplitude = float(peak_low)
-
-    return start_time, duration, amplitude, start_idx, end_idx
-
-
-
-
-
-ipfx.stim_features.get_stim_characteristics = get_stim_characteristics
-
-
 def _group_long_square_runs(start_times, end_times, time_tol=0.005):
     """Group long square sweeps by step duration: sweeps whose durations match (within time_tol, s)
     belong to the same protocol, even if the step onset differs (some labs run the hyperpolarizing
@@ -246,102 +201,6 @@ def _iter_current_clamp_traces(data_set):
             yield sweep*1000 + k, t[a:b] - t[a], v[a:b], i[a:b], None
 
 
-def find_time_index(t, t_0):#
-    """ Find the index value of a given time (t_0) in a time series (t).
-
-
-    Parameters
-    ----------
-    t   : time array
-    t_0 : time point to find an index
-
-    Returns
-    -------
-    idx: index of t closest to t_0
-    """
-    if not (t[0] <= t_0 <= t[-1]):
-        f"Given time ({t_0}) is outside of time range ({t[0]}, {t[-1]})"
-        
-    if t_0 < t[0]:
-        t_0 = t[0]
-    if t_0 > t[-1]:
-        t_0 = t[-1]
-    
-    idx = np.argmin(abs(t - t_0))
-    return idx
-
-
-def voltage_deflection(t, v, i, start, end, deflect_type=None):
-    """Measure deflection (min or max, between start and end if specified).
-
-    Parameters
-    ----------
-    deflect_type : measure minimal ('min') or maximal ('max') voltage deflection
-        If not specified, it will check to see if the current (i) is positive or negative
-        between start and end, then choose 'max' or 'min', respectively
-        If the current is not defined, it will default to 'min'.
-
-    Returns
-    -------
-    deflect_v : peak
-    deflect_index : index of peak deflection
-    """
-
-    deflect_dispatch = {
-        "min": np.argmin,
-        "max": np.argmax,
-    }
-
-    start_index = tsu.find_time_index(t, start)
-    end_index = tsu.find_time_index(t, end)
-
-    if deflect_type is None:
-        if i is not None:
-            halfway_index = tsu.find_time_index(t, (end - start) / 2. + start)
-            if i[halfway_index] >= 0:
-                deflect_type = "max"
-            else:
-                deflect_type = "min"
-        else:
-            deflect_type = "min"
-
-    deflect_func = deflect_dispatch[deflect_type]
-
-    #if the start_and end times are the same, just return the voltage at that time
-    if start_index == end_index:
-        #also ensure 
-        return v[start_index], start_index
-
-    v_window = v[start_index:end_index]
-    deflect_index = deflect_func(v_window) + start_index
-
-    return v[deflect_index], deflect_index
-
-
-def _step_stim_amp(t, i, start):
-    #stim amp is relative to the holding current, so cells with a bias current get the true step size
-    t_index = tsu.find_time_index(t, start)
-    holding = _holding_current(i, t_index)
-    if t_index + 1 >= len(i):
-        return i[t_index] - holding
-    #take the median over the step (up to the next edge) rather than a single sample,
-    #recorded/filtered commands have ramped edges that are still settling just after onset
-    di_idx, _ = find_step_transitions(i)
-    later = di_idx[di_idx > t_index + 1]
-    end_index = later[0] + 1 if len(later) else len(i)
-    return float(np.median(i[t_index + 1:end_index])) - holding
-
-
-# monkey patch time
-tsu.find_time_index = find_time_index
-
-
-ipfx.subthresh_features.voltage_deflection = voltage_deflection
-
-
-ipfx.stim_features._step_stim_amp = _step_stim_amp
-
-
 #stimulus protocol analysis functions, here we will guess what stimulus protocol was used, and affix that to the stimulus ontology later
 def get_stimulus_protocols(files, ext="nwb", method='random'):
     #this function is going to take a folder and a file extension, and return a list of stimulus protocols, then guess what type of stimulus protocol was used
@@ -388,7 +247,7 @@ def match_protocol(i, t, test_pulse=True, start_epoch=None, end_epoch=None, test
     #first we will try to match the stimulus protocol to a known protocol
     #classifier = sc.stimClassifier()
     try:
-        start_time, duration, amplitude, start_idx, end_idx = get_stim_characteristics(i, t, test_pulse=test_pulse, start_epoch=start_epoch, end_epoch=end_epoch, test_pulse_length=test_pulse_length)
+        start_time, duration, amplitude, start_idx, end_idx = ipfx.stim_features.get_stim_characteristics(i, t, test_pulse=test_pulse, start_epoch=start_epoch, end_epoch=end_epoch, test_pulse_length=test_pulse_length)
     except:
         return None
     #pred = classifier.decode(classifier.predict(i.reshape(1, -1)))[0]

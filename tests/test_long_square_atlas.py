@@ -234,13 +234,7 @@ class TestAtlasExport:
 
 pytest.importorskip("ipfx")
 from gigaseal.dataset import cellData  # noqa: E402
-from gigaseal.database.protocol_detect import (  # noqa: E402
-    array_traces, celldata_traces, nwb_traces, _iter_current_clamp_traces, IMPLAUSIBLE_SCALE,
-)
-from gigaseal.database.long_square import (  # noqa: E402
-    select_long_square_run, run_columns, parse_sweep_ids, run_qc_frame, plot_long_square_qc,
-    QC_FRAME_COLUMNS,
-)
+# protocol_detect / long_square are slow to import, so the tests below import them locally.
 
 
 def synthetic_cell(amps, rate=20_000, dur=2.0, on=0.5, step=1.0, r_mohm=200.0, tau=0.02, first_id=0):
@@ -265,15 +259,18 @@ def _arrays(traces):
 
 class TestTraceSources:
     def test_nwb_traces_alias(self):
+        from gigaseal.database.protocol_detect import nwb_traces, _iter_current_clamp_traces
         assert nwb_traces is _iter_current_clamp_traces
 
     def test_array_traces_passthrough(self):
+        from gigaseal.database.protocol_detect import array_traces
         traces = synthetic_cell([-50, 50])
         out = list(array_traces(*_arrays(traces), [7, 9]))
         assert [s for s, *_ in out] == [7, 9]
         np.testing.assert_array_equal(out[1][2], traces[1][2])
 
     def test_skips(self):
+        from gigaseal.database.protocol_detect import array_traces, IMPLAUSIBLE_SCALE
         traces = synthetic_cell([-50, 50, 30, 10])
         x, y, c = _arrays(traces)
         c[3] = np.zeros_like(c[3])
@@ -286,11 +283,13 @@ class TestTraceSources:
         assert out[3] == "command waveform is empty"
 
     def test_trust_scaling(self):
+        from gigaseal.database.protocol_detect import array_traces, IMPLAUSIBLE_SCALE
         x, y, c = _arrays(synthetic_cell([-50]))
         (_, t, *_, r), = array_traces(x, y, c, [0], scaling=[IMPLAUSIBLE_SCALE], trust_scaling=True)
         assert r is None and t is not None
 
     def test_nan_to_num_and_ragged(self):
+        from gigaseal.database.protocol_detect import array_traces
         a, b = synthetic_cell([-50])[0], synthetic_cell([50], dur=1.5)[0]
         y = np.empty(2, dtype=object)
         y[0], y[1] = a[2].copy(), b[2]
@@ -302,6 +301,7 @@ class TestTraceSources:
 
     def test_splits_concatenated_steps(self):
         # 001454-style: one long sweep holding a step family, 0.5 s step every 2 s
+        from gigaseal.database.protocol_detect import array_traces
         rate, n_steps = 2_000, 6
         t = np.arange(int((1 + 2 * n_steps) * rate)) / rate
         c = np.zeros_like(t)
@@ -313,6 +313,7 @@ class TestTraceSources:
 
     @pytest.mark.parametrize("path", DEMO_ABFS)
     def test_celldata_traces_abf(self, path):
+        from gigaseal.database.protocol_detect import celldata_traces
         if not os.path.exists(path):
             pytest.skip("demo ABF not available")
         cd = cellData(path)
@@ -325,6 +326,7 @@ class TestTraceSources:
         assert [s for s, *_ in celldata_traces(cd, sweeps=[2, 4])] == [2, 4]
 
     def test_celldata_traces_voltage_clamp(self):
+        from gigaseal.database.protocol_detect import celldata_traces
         t = np.tile(np.arange(100) / 1e4, (2, 1))
         cd = cellData(dataX=t, dataY=np.zeros_like(t), dataC=np.ones_like(t), stimUnits="mV", respUnits="pA")
         assert all("not current clamp" in r for *_, r in celldata_traces(cd))
@@ -342,6 +344,7 @@ def _with_bad(traces, bad):
 
 class TestSelectRun:
     def test_plain_traces(self):
+        from gigaseal.database.long_square import select_long_square_run
         run = select_long_square_run(synthetic_cell([-50, -30, -10, 10, 30]))
         assert run.primary == [0, 1, 2, 3, 4]
         assert run.start == pytest.approx(0.5) and run.end == pytest.approx(1.5)
@@ -349,6 +352,7 @@ class TestSelectRun:
         assert set(run.status.values()) == {"candidate"} and run.flags == {}
 
     def test_rank_and_sweep_ids(self):
+        from gigaseal.database.long_square import select_long_square_run
         traces = synthetic_cell([-50, 50]) + synthetic_cell([-50, -25, 25, 50], step=0.5, first_id=10)
         assert len(select_long_square_run(traces).primary) == 4  # default: largest run
         run = select_long_square_run(traces, rank=rank_atlas)
@@ -358,17 +362,20 @@ class TestSelectRun:
         assert [run.candidates[k].sweep_number for k in run.primary] == [11, 12]
 
     def test_enforce_drops_failed_qc(self):
+        from gigaseal.database.long_square import select_long_square_run
         run = select_long_square_run(_with_bad(synthetic_cell([-50, -10, 30]), {1}))
         assert run.log[1] == "failed QC" and run.status[1] == "excluded"
         assert [run.candidates[k].sweep_number for k in run.primary] == [0, 2]
 
     def test_flag_keeps_failed_qc(self):
+        from gigaseal.database.long_square import select_long_square_run
         run = select_long_square_run(_with_bad(synthetic_cell([-50, -10, 30]), {1}), qc="flag")
         assert [run.candidates[k].sweep_number for k in run.primary] == [0, 1, 2]
         assert run.flags == {1: ["failed QC"]}
         assert run.log[1].startswith("flagged (failed QC)")
 
     def test_flag_never_uses_skipped_or_stepless(self):
+        from gigaseal.database.long_square import select_long_square_run
         traces = synthetic_cell([-50, 30]) + [(5, None, None, None, "not current clamp (VoltageClamp)")]
         flat = synthetic_cell([0], first_id=6)  # no step at all
         run = select_long_square_run(traces + flat, qc="flag")
@@ -377,10 +384,12 @@ class TestSelectRun:
         assert [run.candidates[k].sweep_number for k in run.primary] == [0, 1]
 
     def test_bad_qc_value(self):
+        from gigaseal.database.long_square import select_long_square_run
         with pytest.raises(ValueError):
             select_long_square_run([], qc="loose")
 
     def test_celldata_source(self):
+        from gigaseal.database.long_square import select_long_square_run
         traces = synthetic_cell([-50, -10, 30])
         x, y, c = _arrays(traces)
         run = select_long_square_run(cellData(dataX=np.array(x), dataY=np.array(y), dataC=np.array(c)))
@@ -389,11 +398,13 @@ class TestSelectRun:
 
 class TestRunReporting:
     def _run(self):
+        from gigaseal.database.long_square import select_long_square_run
         traces = (synthetic_cell([-50, 50]) + synthetic_cell([-50, 50], step=0.5, first_id=2)
                   + [(4, None, None, None, "not current clamp (VoltageClamp)")])
         return select_long_square_run(_with_bad(traces, {3}), rank=rank_atlas)
 
     def test_run_columns(self):
+        from gigaseal.database.long_square import select_long_square_run, run_columns
         cols = run_columns(self._run())
         assert cols == {"n_protocol_groups": 2,
                         "protocol_groups": "1.000s:0,1|0.500s:2",
@@ -402,11 +413,13 @@ class TestRunReporting:
         assert run_columns(select_long_square_run([])) == {}
 
     def test_parse_sweep_ids(self):
+        from gigaseal.database.long_square import run_columns, parse_sweep_ids
         assert parse_sweep_ids(run_columns(self._run())["analyzed_sweeps"]) == [0, 1]
         assert parse_sweep_ids("3, 4,5") == [3, 4, 5]
         assert parse_sweep_ids("") is None and parse_sweep_ids(None) is None
 
     def test_qc_frame(self):
+        from gigaseal.database.long_square import run_qc_frame, QC_FRAME_COLUMNS
         df = run_qc_frame(self._run())
         assert list(df.columns) == QC_FRAME_COLUMNS
         status = dict(zip(df["sweep_id"], df["status"]))
@@ -415,6 +428,7 @@ class TestRunReporting:
         assert used["amp_pA"].tolist() == pytest.approx([-50, 50]) and used["group"].tolist() == [0, 0]
 
     def test_qc_frame_with_celldata(self):
+        from gigaseal.database.long_square import select_long_square_run, run_qc_frame
         traces = synthetic_cell([-50, 50])
         x, y, c = _arrays(traces)
         cd = cellData(dataX=np.array(x), dataY=np.array(y), dataC=np.array(c))
@@ -423,6 +437,7 @@ class TestRunReporting:
         assert df["sweep_number"].tolist() == [0, 1]
 
     def test_qc_frame_split_steps(self):
+        from gigaseal.database.long_square import select_long_square_run, run_qc_frame
         rate = 2_000
         t = np.arange(13 * rate) / rate
         c = np.zeros_like(t)
@@ -435,6 +450,7 @@ class TestRunReporting:
         assert df["step"].tolist()[1:] == [1, 2, 3, 4, 5]
 
     def test_qc_plot(self):
+        from gigaseal.database.long_square import plot_long_square_qc
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
