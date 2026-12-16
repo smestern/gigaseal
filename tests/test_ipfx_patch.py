@@ -6,7 +6,9 @@ import numpy as np
 import pytest
 
 pytest.importorskip("ipfx")
-from gigaseal.ipfxPatch import _OVERRIDES, _override, find_time_index, signature_problems  # noqa: E402
+from gigaseal.ipfxPatch import (  # noqa: E402
+    _OVERRIDES, _override, find_time_index, signature_problems, voltage_deflection,
+)
 
 IDS = [patch.__name__ for _, patch in _OVERRIDES]
 
@@ -83,3 +85,29 @@ def test_find_time_index_tolerance():
     for bad in (t[0] - 0.035, t[-1] + 0.035, np.nan):
         with pytest.raises(ValueError, match="outside of time range"):
             find_time_index(t, bad)
+
+
+def _hyperpolarized_sweep():
+    """Passive response to a -100 pA step at 0.5-1.5 s: -70 mV to -90 mV."""
+    t = np.arange(40_000) / 20_000
+    i = np.where((t >= 0.5) & (t < 1.5), -100.0, 0.0)
+    v = -70 - 20 * (np.exp(-np.clip(t - 1.5, 0, None) / 0.02) - np.exp(-np.clip(t - 0.5, 0, None) / 0.02))
+    return t, v + np.random.default_rng(0).normal(0, 0.02, len(t)), i
+
+
+@pytest.mark.parametrize("sample, start", [
+    (0, 0.0), (200, 0.0), (500, 0.005), (3000, 0.05), (10_000, 0.5), (20_000, 0.5),
+], ids=["first_sample", "window_from_0", "early", "before_step", "step_onset", "mid_step"])
+def test_voltage_deflection_rejects_transient(sample, start):
+    t, v, i = _hyperpolarized_sweep()
+    v[sample:sample + 10] -= 200
+    peak, _ = voltage_deflection(t, v, i, start, 1.5, "min", reject_transients=True)
+    assert peak == pytest.approx(-90, abs=0.2)
+
+
+@pytest.mark.parametrize("reject", [False, True])
+def test_voltage_deflection_matches_ipfx(reject):
+    t, v, i = _hyperpolarized_sweep()
+    args = (t, v, i, 0.5, 1.5, "min")
+    assert (voltage_deflection(*args, reject_transients=reject)
+            == voltage_deflection._ipfx_original(*args, reject_transients=reject))

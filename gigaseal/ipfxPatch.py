@@ -270,24 +270,33 @@ def voltage_deflection(
 
             # find start
             search_start = min(deflect_index, peak_dvdt_ind)
-            transient_start_index = np.flatnonzero(
-                np.abs(dvdt[search_start : start_index - 1 : -1])
-                < dvdt_thresh_envelope[search_start - start_index :: -1] / 5
-            )[0]
-            transient_start_index = search_start - transient_start_index
-
-            transient_base_avg = np.mean(
-                v[transient_start_index - window_width * 2 : transient_start_index]
+            # gigaseal: slice forwards then reverse, a window starting at sample 0 gave an empty slice
+            quiet = np.flatnonzero(
+                np.abs(dvdt[start_index : search_start + 1][::-1])
+                < dvdt_thresh_envelope[: search_start - start_index + 1][::-1] / 5
             )
-            transient_base_range = 3 * np.std(
-                v[transient_start_index - window_width : transient_start_index]
-            )
+            transient_start_index = search_start - quiet[0] if len(quiet) else start_index
 
             # find end
             search_start = max(deflect_index, peak_dvdt_ind)
-            baseline_return = np.flatnonzero(
-                np.abs(v[search_start:] - transient_base_avg) < transient_base_range
-            )
+            if len(quiet) and transient_start_index > 0:
+                # gigaseal: clamp to 0, a negative start gave an empty (nan) baseline
+                transient_base_avg = np.mean(
+                    v[max(transient_start_index - window_width * 2, 0) : transient_start_index]
+                )
+                transient_base_range = 3 * np.std(
+                    v[max(transient_start_index - window_width, 0) : transient_start_index]
+                )
+                baseline_return = np.flatnonzero(
+                    np.abs(v[search_start:] - transient_base_avg) < transient_base_range
+                )
+            else:
+                # gigaseal: no baseline before the transient (e.g. it is at the step onset),
+                # so it ends where dv/dt settles instead
+                baseline_return = np.flatnonzero(
+                    np.abs(dvdt[search_start:end_index])
+                    < dvdt_thresh_envelope[search_start - start_index :] / 5
+                )
             if len(baseline_return) > 0:
                 transient_end_index = baseline_return[0]
                 transient_end_index += search_start
@@ -301,12 +310,16 @@ def voltage_deflection(
 
             # find a new peak
             v_window = temp_v[start_index:end_index]
+            if np.all(np.isnan(v_window)):
+                break  # gigaseal: nothing left to search, keep the last peak
             deflect_index = nan_deflect_func(v_window) + start_index
 
             # check the dv/dt around the new peak
             window_start = max(deflect_index - window_width, start_index)
             window_end = min(deflect_index + window_width, end_index)
             dvdt_window = dvdt[window_start:window_end]
+            if np.all(np.isnan(dvdt_window)):
+                break
             peak_dvdt_ind = np.nanargmax(np.abs(dvdt_window))
             peak_dvdt = dvdt_window[peak_dvdt_ind]
             peak_dvdt_ind += window_start

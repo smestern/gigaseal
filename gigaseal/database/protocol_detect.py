@@ -81,13 +81,14 @@ def _holding_current(i, start_idx):
     return float(np.median(i[:start_idx]))
 
 
-def _longest_stim_epoch(i, di_idx, thr):
+def _longest_stim_epoch(i, di_idx, thr, allow_open=False):
     """Split a command waveform at its step edges and return (start_idx, end_idx) of the
     longest excursion away from the pre-stimulus baseline, or None if none returns to baseline.
 
     Consecutive off-baseline segments (e.g. a staircase) are merged into a single excursion.
     Indices follow the get_stim_characteristics convention: start_idx is the first sample of
     the excursion and end_idx is the diff index of the edge that returns to baseline.
+    With allow_open, an excursion still on when the sweep ends counts too, up to the last sample.
     """
     bounds = np.concatenate(([0], np.asarray(di_idx) + 1, [len(i)]))
     levels = np.array([np.median(i[a:b]) for a, b in zip(bounds[:-1], bounds[1:])])
@@ -102,7 +103,7 @@ def _longest_stim_epoch(i, di_idx, thr):
         first = seg
         while seg < len(levels) and off[seg]:
             seg += 1
-        if seg == len(levels): # never returns to baseline, sweep cut off
+        if seg == len(levels) and not allow_open: # never returns to baseline, sweep cut off
             break
         start_idx, end_idx = bounds[first], bounds[seg] - 1
         if best is None or (end_idx - start_idx) > (best[1] - best[0]):
