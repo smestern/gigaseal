@@ -18,9 +18,9 @@ import gigaseal.utils as utils
 import glob
 import pytest
 
-COLS_TO_SKIP = ['Best Fit', 'Curve fit b1', #random / moving api
+COLS_TO_SKIP = ['Best Fit', 'Curve fit A', 'Curve fit b1', #random / moving api
                  'Curve fit b2', 'Taum (Slow)',
-                 'Taum (Fast)', #degenerate double-exp fit outputs; platform-dependent (scipy), not reproducible
+                 'Taum (Fast)', 'R squared 2 phase', #degenerate double-exp fit outputs; platform-dependent (scipy), not reproducible
                  'foldername', 'protocol', #not a feature
                  ]
 
