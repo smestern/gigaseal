@@ -268,6 +268,12 @@ def long_square_features(sweeps, start, end, amp_interval=20, max_above_rheo=Non
     if start < 0.01:
        lsq_an.sptx.baseline_interval = start*0.1
        lsq_an.sptx.sag_baseline_interval = start*0.1
+    #ipfx measures the baseline over a fixed interval before the spike window's start (100 ms; 30 ms for sag).
+    #Shorten it to the recording available before the step, else steps within ~100 ms of the sweep start raise
+    #in find_time_index (detect_lead alone puts a step at exactly 100 ms out of range).
+    pre_step = max(lsq_spx.start - max(s.t[0] for s in sweeps.sweeps), 0.0)
+    lsq_an.sptx.baseline_interval = min(lsq_an.sptx.baseline_interval, pre_step)
+    lsq_an.sptx.sag_baseline_interval = min(lsq_an.sptx.sag_baseline_interval, pre_step)
     lsq_features = lsq_an.analyze(sweeps)
 
     result.update({

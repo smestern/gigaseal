@@ -177,6 +177,12 @@ def find_time_index(t, t_0):#
     return idx
 
 
+# voltage_deflection: a 'transient' starting this soon after the window opens (s) and lasting longer than
+# this (s) is the cell's response to the step
+RESPONSE_ONSET_S = 0.002
+RESPONSE_MIN_DURATION_S = 0.05
+
+
 def voltage_deflection(
     t, v, i, start, end, deflect_type=None, reject_transients=False, smoothing=True
 ):
@@ -302,6 +308,13 @@ def voltage_deflection(
                 transient_end_index += search_start
             else:
                 transient_end_index = len(t) - 1
+
+            # gigaseal: a large, fast response can itself exceed the dv/dt threshold. It only returns to
+            # baseline when the step ends, so blanking it left just the edge of the window, i.e. a
+            # deflection of ~0 mV. Artifacts last a few ms: keep the peak if this one is the response.
+            if (t[transient_start_index] - t[start_index] < RESPONSE_ONSET_S
+                    and t[transient_end_index] - t[transient_start_index] > RESPONSE_MIN_DURATION_S):
+                break
 
             # blank out the transient
 

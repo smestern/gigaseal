@@ -105,6 +105,30 @@ def test_voltage_deflection_rejects_transient(sample, start):
     assert peak == pytest.approx(-90, abs=0.2)
 
 
+def _fast_response():
+    """Large, fast response with sag to a step at 0.5-1.5 s: the trough (~-120 mV, ~20 ms in) is close enough
+    to the onset for ipfx to take the whole response for a transient."""
+    t = np.arange(100_000) / 50_000
+    i = np.where((t >= 0.5) & (t < 1.5), -100.0, 0.0)
+    s, e = np.clip(t - 0.5, 0, None), np.clip(t - 1.5, 0, None)
+    v = -70 - 90 * (1 - np.exp(-s / 0.01)) + 65 * (1 - np.exp(-s / 0.03))
+    v = np.where(t < 1.5, v, -70 - 25 * np.exp(-e / 0.01))
+    return t, v + np.random.default_rng(0).normal(0, 0.02, len(t)), i
+
+
+@pytest.mark.parametrize("artifact", [False, True])
+def test_voltage_deflection_keeps_fast_response(artifact):
+    t, v, i = _fast_response()
+    trough = v.min()
+    if artifact:
+        v[50_000:50_010] -= 200  # a real artifact later in the step is still rejected
+    args = (t, v, i, 0.4995, 1.5, "min")
+    peak, idx = voltage_deflection(*args, reject_transients=True)
+    assert peak == pytest.approx(trough, abs=0.3) and 0.51 < t[idx] < 0.54
+    # the ipfx behaviour this works around: drop the workaround if this fails
+    assert voltage_deflection._ipfx_original(*args, reject_transients=True)[0] == pytest.approx(-70, abs=1)
+
+
 @pytest.mark.parametrize("reject", [False, True])
 def test_voltage_deflection_matches_ipfx(reject):
     t, v, i = _hyperpolarized_sweep()

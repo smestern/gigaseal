@@ -540,6 +540,29 @@ class TestModule:
         assert row["error_class"] == "NoLongSquareRun"
 
 
+class TestShortBaseline:
+    """ipfx averages a fixed 100 ms before the step; shorter recordings use what there is."""
+
+    # (step start, time of the first sample): exactly 100 ms before the step, which detect_lead puts
+    # out of range, the same on a run whose aligned sweeps do not start at 0, and a really short baseline
+    @pytest.mark.parametrize("on, t_first", [(0.1, 0.0), (0.5, 0.4), (0.04, 0.0)])
+    def test_features(self, on, t_first):
+        from ipfx.sweep import Sweep, SweepSet
+        from gigaseal.database.long_square import long_square_features
+        rate, onset = 20_000, on - t_first
+        sweeps = []
+        for k, t, v, i, _ in synthetic_cell([-100, -75, -50, 50, 100], on=onset, dur=1.5, rate=rate):
+            if i.max() > 0:  # add spikes: 0.5 ms rise, 1 ms decay, every 100 ms
+                for t_spk in np.arange(onset + 0.05, onset + 0.95, 0.1):
+                    v = v + 90 * np.interp(t - t_spk, [0, 0.0005, 0.0015], [0, 1, 0])
+            sweeps.append(Sweep(t + t_first, v, i, "CurrentClamp", rate, sweep_number=k))
+        f, _ = long_square_features(SweepSet(sweeps), on, on + 1.0, max_filter_hz=4000, thresh_frac=0.2,
+                                    detect_lead=0.0005)
+        assert f["v_baseline"] == pytest.approx(-70, abs=0.05)
+        assert f["input_resistance"] == pytest.approx(200, rel=0.02)
+        assert f["tau"] == pytest.approx(0.02, rel=0.05)
+
+
 # ======================================================================
 # Golden parity with the DANDI scraper (needs a local dandiset cache)
 # ======================================================================
