@@ -19,7 +19,10 @@ from gigaseal.utils import arg_wrap
 from gigaseal.database.protocol_detect import *
 from gigaseal.database.protocol_detect import (
     _ONTOLOGY, _UNIT_ONTOLOGY, _holding_current, _longest_stim_epoch, _group_long_square_runs,
-    _plausible_vm, _choose_volt_scale, _iter_current_clamp_traces, _step_stim_amp,
+    _plausible_vm, _choose_volt_scale, _iter_current_clamp_traces,
+)
+from gigaseal.ipfxPatch import (  # noqa: F401 (re-exported, as before the patches moved)
+    get_stim_characteristics, find_time_index, voltage_deflection, _step_stim_amp,
 )
 
 log = logging.getLogger(__name__)

@@ -242,6 +242,13 @@ def subthres_allen(dataT, dataV, dataI, lowerlim, upperlim) -> tuple[float, floa
     Returns:
         tuple[float, float, tuple[float, float]]: Sag ratio, time constant, and voltage deflection.
     """
+    #measure the step relative to the holding current, as the long square path does: otherwise a cell
+    #held at a negative current looks like one long hyperpolarizing step
+    from ..database.protocol_detect import find_step_transitions, _holding_current #slow to import, needs ipfx
+    edges, _ = find_step_transitions(dataI)
+    if len(edges):
+        dataI = dataI - _holding_current(dataI, edges[0] + 1)
+
     if dataI[np.argmin(dataI)] < 0: #if the current is negative check, this is a hyperpolarizing current injection, we can compute the sag and the time constant of the decay
         if lowerlim < 0.1:
             b_lowerlim = 0.1

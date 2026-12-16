@@ -164,24 +164,54 @@ def find_non_zero_range(dataT, dataI):
     return (dataT[non_zero_points[0]], dataT[non_zero_points[-1]])
 
 
-def find_hyperpolarization_segment(dataT, dataI, lowerlim, upperlim):
-    """Finds the hyperpolarization segment, assuming the current is a square pulse. Or the hyperpolarization is continuous.
+def find_hyperpolarization_segment(dataT, dataI, lowerlim, upperlim, min_duration=0.03):
+    """Finds the hyperpolarizing step of a square pulse sweep, ignoring test pulses.
+
+    As in the long square (atlas) code, the longest excursion of the command from its pre-stimulus level
+    is the stimulus, and any shorter pulse is a test pulse. The step is the longest hyperpolarizing part of
+    the stimulus, so a pre-step that runs straight into the main step (as in the IC1 protocol) is found.
 
     Args:
         dataT (array-like): Time points of the recording.
         dataI (array-like): Injected current data.
-        lowerlim (float): Lower limit for the hyperpolarization segment.
-        upperlim (float): Upper limit for the hyperpolarization segment.
+        lowerlim (float): Not used.
+        upperlim (float): Not used.
+        min_duration (float): Shortest step to accept, in s. The default is the window ipfx averages for the
+            steady state of the sag: sag has no meaning on a shorter step.
+
+    Returns:
+        tuple[int, int]: Indices of the first and last sample of the step.
+
+    Raises:
+        ValueError: If the stimulus has no hyperpolarizing part of at least min_duration.
     """
-    #copy dataI so we dont change the original
-    dataI = dataI.copy()
-    #clip greater than 0 to 0
-    dataI[dataI>0] = 0
-    #find the first point where the current is negative
-    downwardinfl = np.nonzero(np.where(dataI<0, dataI, 0))[0][0]
-    #find the last point where the current is negative
-    upwardinfl = np.nonzero(np.where(dataI<0, dataI, 0))[0][-1]
-    return downwardinfl, upwardinfl
+    from .database.protocol_detect import find_step_transitions, _longest_stim_epoch #needs ipfx
+    dataI = np.asarray(dataI, dtype=float)
+    edges, thr = find_step_transitions(dataI)
+    epoch = _longest_stim_epoch(dataI, edges, thr, allow_open=True) if len(edges) else None
+    if epoch is None:
+        raise ValueError("no stimulus found")
+
+    #split the stimulus at its edges, and keep the longest run of segments below the pre-stimulus level
+    baseline = np.median(dataI[:edges[0] + 1])
+    bounds = [epoch[0], *(e + 1 for e in edges if epoch[0] <= e < epoch[1]), epoch[1] + 1]
+    best, start = None, None
+    for a, b in zip(bounds[:-1], bounds[1:]):
+        if np.median(dataI[a:b]) < baseline - thr:
+            start = a if start is None else start
+            if best is None or b - 1 - start > best[1] - best[0]:
+                best = (start, b - 1)
+        else:
+            start = None
+    if best is None:
+        raise ValueError("no hyperpolarizing step")
+
+    #count the last sample, and allow half a sample for rounding
+    dt = dataT[1] - dataT[0]
+    duration = (best[1] - best[0] + 1) * dt
+    if duration < min_duration - dt / 2:
+        raise ValueError(f"hyperpolarizing step is too short ({duration * 1e3:.1f} ms)")
+    return best
 
 
 def sample_rate_hz(t):

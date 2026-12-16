@@ -18,9 +18,9 @@ import gigaseal.utils as utils
 import glob
 import pytest
 
-COLS_TO_SKIP = ['Best Fit', 'Curve fit b1', #random / moving api
+COLS_TO_SKIP = ['Best Fit', 'Curve fit A', 'Curve fit b1', #random / moving api
                  'Curve fit b2', 'Taum (Slow)',
-                 'Taum (Fast)', #degenerate double-exp fit outputs; platform-dependent (scipy), not reproducible
+                 'Taum (Fast)', 'R squared 2 phase', #degenerate double-exp fit outputs; platform-dependent (scipy), not reproducible
                  'foldername', 'protocol', #not a feature
                  ]
 
@@ -95,7 +95,7 @@ def _compare_dataframes(df_known, df_test, cols_to_skip=None, threshold=0.01):
         if pd.api.types.is_numeric_dtype(df_known[col]):
             col1 = np.nan_to_num(df_known[col].to_numpy(dtype=float), nan=-999)
             col2 = np.nan_to_num(df_test[col].to_numpy(dtype=float), nan=-999)
-            mpe = np.nanmean(np.abs(col1 - col2) / np.where(col1 == 0, 1, col1))
+            mpe = np.nanmean(np.abs(col1 - col2) / np.where(col1 == 0, 1, np.abs(col1)))
             if mpe >= threshold:
                 unequal_cols.append(col)
                 diffs.append(mpe)

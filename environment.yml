@@ -19,7 +19,7 @@ dependencies:
   - pytest
   - pip:
     - pyabf>=2.3.0
-    - ipfx>=2.1.0
+    - ipfx>=2.2.0
     - prismWriter
     - anndata>=0.8
     - flask>=2.0
