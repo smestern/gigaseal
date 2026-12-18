@@ -462,16 +462,17 @@ def process_file(file_path, param_dict, protocol_name):
 def _custom_sweepwise_features(sweepX, sweepY, sweepC, real_sweep_number, param_dict, spike_df, rawspike_df):
     custom_features = {}
     try:
-        sag, taum, voltage = subthres_allen(sweepX, sweepY, sweepC, param_dict['start'], param_dict['end'])
-        custom_features["Sag Ratio " + real_sweep_number + ""] = sag
-        custom_features["Taum " + real_sweep_number + ""] = taum
-    except:
-        print('Fail to find sag or taum')
+        result = subthres_allen(sweepX, sweepY, sweepC, param_dict['start'], param_dict['end'])
+        if result is not None: #None: no hyperpolarizing step in this sweep
+            custom_features["Sag Ratio " + real_sweep_number + ""] = result[0]
+            custom_features["Taum " + real_sweep_number + ""] = result[1]
+    except Exception as e:
+        logger.warning(f"sweep {real_sweep_number}: could not measure sag and tau: {type(e).__name__}: {e}")
 
     try:
         custom_features['baseline voltage' + real_sweep_number] = subt.baseline_voltage(sweepX, sweepY, start=0.1, filter_frequency=_usable_filter_khz(param_dict['filter'], sweepX))
-    except:
-        print('Fail to find baseline voltage')
+    except Exception as e:
+        logger.warning(f"sweep {real_sweep_number}: could not measure baseline voltage: {type(e).__name__}: {e}")
     
     #compute features if there was a spike
     #if spike_df.empty:
@@ -777,15 +778,16 @@ def analyze_subthres(x=None, y=None, c=None, file=None, protocol_name='', savfil
             temp_df[f"ALT 2 phase Cm {real_sweep_number}"] = Cm3 * 1000000000000
             temp_df[f"1 phase Cm {real_sweep_number}"] = Cm1 * 1000000000000
             temp_df[f"Voltage sag {real_sweep_number}"], temp_df[f"Voltage min {real_sweep_number}"] = compute_sag(dataT, dataV, dataI, time_after, plot=bplot, clear=False)
+            sag_ratio, taum_allen, voltage_allen = np.nan, np.nan, (np.nan, np.nan)
             try:
-                sag_ratio, taum_allen, voltage_allen = subthres_allen(dataT, dataV, dataI, 0.0, np.amax(dataT))
-                temp_df[f"Voltage sag ratio {real_sweep_number}"] = sag_ratio
-                temp_df[f"Tau_m Allen {real_sweep_number}"] = taum_allen
-                temp_df[f"Voltage sag Allen {real_sweep_number}"] = voltage_allen[0]
-            except:
-                temp_df[f"Voltage sag ratio {real_sweep_number}"] = np.nan
-                temp_df[f"Tau_m Allen {real_sweep_number}"] = np.nan
-                temp_df[f"Voltage sag Allen {real_sweep_number}"] = np.nan
+                result = subthres_allen(dataT, dataV, dataI, 0.0, np.amax(dataT))
+                if result is not None: #None: no hyperpolarizing step in this sweep
+                    sag_ratio, taum_allen, voltage_allen = result
+            except Exception as e:
+                logger.warning(f"{data.abfID} sweep {real_sweep_number}: could not measure sag and tau: {type(e).__name__}: {e}")
+            temp_df[f"Voltage sag ratio {real_sweep_number}"] = sag_ratio
+            temp_df[f"Tau_m Allen {real_sweep_number}"] = taum_allen
+            temp_df[f"Voltage sag Allen {real_sweep_number}"] = voltage_allen[0]
 
             full_dataI.append(dataI)
             full_dataV.append(dataV)
@@ -883,16 +885,17 @@ def analyze_subthres(x=None, y=None, c=None, file=None, protocol_name='', savfil
         temp_avg["Averaged 2 phase Cm"] = Cm2 * 1000000000000
         temp_avg["Averaged 2 phase Cm Alt"] = Cm3 * 1000000000000
         temp_avg["Averaged 1 phase Cm"] = Cm1 * 1000000000000
+        sag_ratio, taum_allen, voltage_allen = np.nan, np.nan, (np.nan, np.nan)
         try:
-            sag_ratio, taum_allen, voltage_allen = subthres_allen(dataT, np.nanmean(full_dataV[indices_of_same, :], axis=0),
-                                                              np.nanmean(full_dataI[indices_of_same, :], axis=0), 0.0, np.amax(dataT))
-            temp_avg[f"Averaged Voltage sag ratio "] = sag_ratio
-            temp_avg[f"Averaged Tau_m Allen "] = taum_allen
-            temp_avg[f"Averaged Voltage sag min Allen "] = voltage_allen[0]
-        except:
-            temp_avg[f"Averaged Voltage sag ratio "] = np.nan
-            temp_avg[f"Averaged Tau_m Allen "] = np.nan
-            temp_avg[f"Averaged Voltage sag min Allen "] = np.nan
+            result = subthres_allen(dataT, np.nanmean(full_dataV[indices_of_same, :], axis=0),
+                                    np.nanmean(full_dataI[indices_of_same, :], axis=0), 0.0, np.amax(dataT))
+            if result is not None:
+                sag_ratio, taum_allen, voltage_allen = result
+        except Exception as e:
+            logger.warning(f"{data.abfID} averaged sweeps: could not measure sag and tau: {type(e).__name__}: {e}")
+        temp_avg[f"Averaged Voltage sag ratio "] = sag_ratio
+        temp_avg[f"Averaged Tau_m Allen "] = taum_allen
+        temp_avg[f"Averaged Voltage sag min Allen "] = voltage_allen[0]
 
         try:
             mean_rms, max_rms, mean_drift, max_drift = run_qc(full_dataV[indices_of_same, :], full_dataI[indices_of_same, :])

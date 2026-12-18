@@ -1,4 +1,6 @@
-"""subthres_allen finds the step whatever the holding current and test pulses in the command."""
+"""subthres_allen finds the step whatever the holding current, test pulses and baseline length in the command."""
+import logging
+
 import numpy as np
 import pytest
 
@@ -79,3 +81,36 @@ def test_test_pulse_is_not_the_step():
     with pytest.raises(ValueError, match="too short"):
         step_window(t, i)
     assert step_window(t, i, min_duration=0.01) == (0.25 * FS, 0.26 * FS)
+
+
+@pytest.mark.parametrize("t_first", [0.0, 10.0], ids=["from_0", "offset_time"])
+@pytest.mark.parametrize("on", [0.01, 0.04, 0.1, 0.15, 0.2])
+def test_short_baseline(on, t_first):
+    # the window used to start 100 ms before the step, and ipfx looks another 100 ms back from there
+    t, v, i = passive_cell((-100, on, on + 1))
+    sag, tau, (v_peak, _) = subthres_allen(t + t_first, v, i, 0, t_first + t[-1])
+    assert tau == pytest.approx(TAU, rel=0.05)
+    assert sag == pytest.approx(0, abs=0.02)
+    assert v_peak == pytest.approx(-90, abs=0.2)
+
+
+def _sweep_features(t, v, i):
+    from gigaseal.featureExtractor import _custom_sweepwise_features
+    return _custom_sweepwise_features(t, v, i, "001", {"start": 0, "end": t[-1], "filter": 0}, None, None)
+
+
+def test_spike_analysis_reports_failures(caplog, monkeypatch):
+    import gigaseal.featureExtractor as fx
+    t, v, i = passive_cell((-100, 0.04, 1.04))
+    with caplog.at_level(logging.WARNING, logger=fx.logger.name):
+        assert _sweep_features(t, v, i)["Taum 001"] == pytest.approx(TAU, rel=0.05)
+        # nothing to measure is not a failure, also when noise takes the command below 0
+        for noise in (0, 1.0):
+            assert "Taum 001" not in _sweep_features(*passive_cell((100, 0.5, 1.5), noise=noise))
+        assert not caplog.records
+
+        def broken(*args):
+            raise RuntimeError("the reason")
+        monkeypatch.setattr(fx, "subthres_allen", broken)
+        assert "Taum 001" not in _sweep_features(t, v, i)
+    assert "sweep 001" in caplog.text and "RuntimeError: the reason" in caplog.text

@@ -58,7 +58,8 @@ class SubthresholdAnalysis(AnalysisBase):
         from ..patch_subthres import subthres_allen
 
         end = self.end if self.end > 0 else x[-1]
-        sag, taum, voltage_deflection = subthres_allen(x, y, c, self.start, end)
+        result = subthres_allen(x, y, c, self.start, end)
+        sag, taum, voltage_deflection = result if result is not None else (np.nan, np.nan, np.nan)
 
         return {
             "sag_ratio": sag,
@@ -241,6 +242,7 @@ def subthres_allen(dataT, dataV, dataI, lowerlim, upperlim) -> tuple[float, floa
 
     Returns:
         tuple[float, float, tuple[float, float]]: Sag ratio, time constant, and voltage deflection.
+            None if the sweep has no hyperpolarizing step to measure.
     """
     #measure the step relative to the holding current, as the long square path does: otherwise a cell
     #held at a negative current looks like one long hyperpolarizing step
@@ -250,19 +252,23 @@ def subthres_allen(dataT, dataV, dataI, lowerlim, upperlim) -> tuple[float, floa
         dataI = dataI - _holding_current(dataI, edges[0] + 1)
 
     if dataI[np.argmin(dataI)] < 0: #if the current is negative check, this is a hyperpolarizing current injection, we can compute the sag and the time constant of the decay
-        if lowerlim < 0.1:
-            b_lowerlim = 0.1
-        else:
-            b_lowerlim = lowerlim
-
         #get only the hyperpor segments
-        dwninf, upinf = find_hyperpolarization_segment(dataT, dataI, lowerlim, upperlim)
-        lowerlim_t = np.clip(dataT[dwninf]  - 0.1, 0, 1e9) #handles floating point precision issues
-        upperlim_t = dataT[upinf]
+        try:
+            dwninf, upinf = find_hyperpolarization_segment(dataT, dataI, lowerlim, upperlim)
+        except ValueError as e: #e.g. a depolarizing sweep with a noisy command
+            logger.debug(f"no sag or tau: {e}")
+            return None
+        lowerlim_t, upperlim_t = dataT[dwninf], dataT[upinf]
 
-        #temp_spike_df['baseline voltage' + real_sweep_number] = subt.baseline_voltage(dataT, dataV, start=b_lowerlim)
-        sag = subt.sag(dataT,dataV,dataI, start=lowerlim_t, end=upperlim_t)
-        taum = subt.time_constant(dataT,dataV,dataI, start=lowerlim_t, end=upperlim_t)
+        #ipfx takes the baseline from the interval before start (30 ms for the sag, 100 ms for tau), so start is
+        #the step itself. Shorten the interval to the recording there is before the step: find_time_index
+        #raises for times before the first sample.
+        pre_step = lowerlim_t - dataT[0]
+        if pre_step <= 0:
+            raise ValueError("no recording before the step to measure the baseline from")
+        sag = subt.sag(dataT,dataV,dataI, start=lowerlim_t, end=upperlim_t, baseline_interval=min(0.03, pre_step))
+        taum = subt.time_constant(dataT,dataV,dataI, start=lowerlim_t, end=upperlim_t,
+                                  baseline_interval=min(0.1, pre_step))
         
         voltage_deflection = subt.voltage_deflection(dataT,dataV,dataI, start=lowerlim_t, end=upperlim_t)
         return sag, taum, voltage_deflection
