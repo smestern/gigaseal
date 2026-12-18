@@ -91,6 +91,9 @@ def main(database_file=None, config=None, static=False):
     elif isinstance(config, dict):
         config = webVizConfig(**config)
     
+    if config.custom_css and not os.path.isfile(config.custom_css):
+        raise FileNotFoundError(f"custom_css not found: {config.custom_css}")
+
     files = list(files)
     fileList = files
 
@@ -421,6 +424,10 @@ def main(database_file=None, config=None, static=False):
         pass
         # Static mode: use template.js (already in HTML)
 
+    if config.custom_css:
+        #last in the head, so its rules win over the bundled stylesheets
+        script_tag.append(soup.new_tag('link', rel='stylesheet', href='assets/css/custom.css'))
+
     #generate the umap and paracoords scripts
     umap_script = generate_umap('data_tb', [*config.umap_cols, config.umap_labels[0]])
     paracoords_script = generate_paracoords('data_tb', config.para_vars, config.para_var_colors)
@@ -489,6 +496,8 @@ def main(database_file=None, config=None, static=False):
 
     #copy the 'assets' folder
     shutil.copytree(os.path.join(_LOCAL_PATH, "assets"), os.path.join(config.output_path,"assets"), dirs_exist_ok=True)
+    if config.custom_css:
+        shutil.copyfile(config.custom_css, os.path.join(config.output_path, "assets", "css", "custom.css"))
 
     # Determine which template file to use based on mode
     template_filename = "template.js" if static else "template_dyn.js"
@@ -520,6 +529,7 @@ def main(database_file=None, config=None, static=False):
         'trace_base_url': config.trace_base_url,
         'trace_base_overrides': config.trace_base_overrides or {},
         'title_col': config.file_index,
+        'umap_equal_axes': bool(config.umap_equal_axes),
         'card_badges': [x for x in (config.card_badges or []) if x in full_dataframe.columns],
         'card_features': [x for x in (config.card_features or [])
                           if (x['col'] if isinstance(x, dict) else x) in full_dataframe.columns],

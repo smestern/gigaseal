@@ -175,6 +175,55 @@ def test_csv_data_validation():
         os.unlink(temp_path)
 
 
+def _build_static(tmp_path, monkeypatch, **style):
+    """Build a small static page without starting its server; returns (output dir, page settings)."""
+    from gigaseal.webViz import ephysDatabaseViewer as viewer
+
+    class NoServer:
+        def __init__(self, *args, **kwargs):
+            raise SystemExit
+
+    monkeypatch.setattr(viewer, "HTTPServer", NoServer)
+    monkeypatch.chdir(tmp_path)  # the build changes directory before serving; this restores it
+    csv = tmp_path / "db.csv"
+    n = 12  # the builder clusters the rows, so it needs more than a few
+    pd.DataFrame({'name': [f'cell{k}' for k in range(n)], 'kind': ['x', 'y'] * (n // 2),
+                  'v1': [k * 1.5 for k in range(n)], 'v2': [(k * 7) % n for k in range(n)],
+                  'Umap X': [float(k) for k in range(n)], 'Umap Y': [float(n - k) for k in range(n)]}).to_csv(csv, index=False)
+    out = tmp_path / "site"
+    config = webVizConfig(file_index='name', file_path='name', table_vars_rq=['name'], table_vars=['v1'],
+                          para_vars=['v1', 'v2'], para_var_colors='v1', umap_labels=['kind'], table_spec={},
+                          hidden_table=True, table_style='cards', plots_path='.', output_path=str(out), **style)
+    with pytest.raises(SystemExit):
+        viewer.main(str(csv), config=config, static=True)
+    first_line = (out / "assets" / "data.js").read_text().splitlines()[0]
+    return out, json.loads(first_line.removeprefix("var webviz_cfg = "))
+
+
+def test_page_style_settings(tmp_path, monkeypatch):
+    """custom_css is exported and linked after every other stylesheet; umap_equal_axes reaches the page."""
+    css = tmp_path / "mine.css"
+    css.write_text("body { background-color: #e1e0d4; }")
+    out, cfg = _build_static(tmp_path, monkeypatch, custom_css=str(css), umap_equal_axes=True)
+    sheets = [x['href'] for x in BeautifulSoup((out / "index.html").read_text(), 'html.parser').find_all('link', rel='stylesheet')]
+    assert sheets[-1] == 'assets/css/custom.css'
+    assert (out / "assets" / "css" / "custom.css").read_text() == css.read_text()
+    assert cfg['umap_equal_axes'] is True
+    assert 'webviz_cfg.umap_equal_axes' in (out / "assets" / "template.js").read_text()
+
+
+def test_page_style_defaults_off(tmp_path, monkeypatch):
+    out, cfg = _build_static(tmp_path, monkeypatch)
+    assert 'custom.css' not in (out / "index.html").read_text()
+    assert cfg['umap_equal_axes'] is False
+
+
+def test_missing_custom_css(tmp_path):
+    from gigaseal.webViz import ephysDatabaseViewer as viewer
+    with pytest.raises(FileNotFoundError, match="nope.css"):
+        viewer.main("unused.csv", config=webVizConfig(custom_css=str(tmp_path / "nope.css")), static=True)
+
+
 # Note: Visual rendering tests (HTML plots, Plotly graphs) require manual validation
 # The following aspects should be tested manually:
 # - UMAP scatter plot rendering

@@ -94,6 +94,11 @@ card_features: []                   # Columns (or {col, label, unit, log10}) sho
 search_cols: []                     # Columns matched by the toolbar search box
 drop_cols: []                       # Columns omitted from the exported data.js
 
+# ============ Page Style (optional) ============
+# Every build overwrites index.html and assets/, so set the style here instead of editing those.
+custom_css: null                    # Path to a stylesheet, loaded last so its rules win (assets/css/custom.css)
+umap_equal_axes: false              # true: same scale on both UMAP axes, never stretched to the page
+
 # ============ Pre-generation Options ============
 pre_static_plot_gen: false          # Pre-generate static SVG plots (slower but no server needed)
 

@@ -371,6 +371,11 @@ $(document).ready(function () {
             },
             scene: { aspectmode: "cube", xaxis: { title: keys[0] }, yaxis: { title: keys[1] } }
         };
+        if (typeof webviz_cfg !== 'undefined' && webviz_cfg.umap_equal_axes) {
+            // lock 1 x-unit == 1 y-unit so the embedding is never stretched to the div's shape
+            layout.yaxis.scaleanchor = 'x';
+            layout.yaxis.scaleratio = 1;
+        }
 
         // if there is only one trace, set the legend to false
         if (traces.length == 1) {

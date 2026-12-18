@@ -56,6 +56,9 @@ class webVizConfig():
         self.card_features = []  # column name, or {col, label, unit, log10}
         self.search_cols = []
         self.drop_cols = []  # columns left out of the exported data.js
+        # Page style. The build overwrites the exported assets, so set style here, not in those files
+        self.custom_css = None  # path to a stylesheet, exported as assets/css/custom.css and loaded last
+        self.umap_equal_axes = False  # True: one x unit is as long as one y unit, never stretched to the page
 
         # Update with provided kwargs first
         self.__dict__.update(kwargs)
