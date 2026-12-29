@@ -47,7 +47,27 @@ _EXTENDED_METADATA_NAMES = {
 # Column names that, when present, suggest a per-recording row mode.
 _UNIQUE_ID_CANDIDATES = ("unique_id", "recording_id", "rec_id")
 
+# "ap_1_width_3_long_square": group 1 is the current step above rheobase (0 = rheobase)
+_ABOVE_RHEO_RE = re.compile(r"_(\d+)_long_square$")
+
+# Text columns that look numeric: pandas would reload cluster "1.10" as 1.1 and cell "0012" as 12
+_TEXT_COLS = ("cell", "protocol", "condition", "source_file",
+              "atlas.coarse_cluster", "atlas.fine_cluster")
+
 _FILE_ID_RE = re.compile(r"^[A-Za-z0-9_\-./\\:]+$")
+
+
+def _file_stem(path: str) -> str:
+    """File name without folder and extension, for / and \\ paths alike."""
+    return os.path.splitext(path.replace("\\", "/").rsplit("/", 1)[-1])[0]
+
+
+def _same_file(a: str, b: str) -> bool:
+    """Whether two references with the same file stem can be the same file: always, unless both
+    are full paths and differ."""
+    if os.path.isabs(a) and os.path.isabs(b):
+        return os.path.normpath(a) == os.path.normpath(b)
+    return True
 
 
 # ----------------------------------------------------------------------
@@ -691,8 +711,9 @@ class tsDatabase:
         self.cellindex = pd.concat([self.cellindex, new_row])
 
     def remove_cell(self, name: str):
-        """Remove a cell row."""
+        """Remove a cell row and the cell's features."""
         self.cellindex = self.cellindex.drop(index=name, errors="ignore")
+        self.features = self.features[self.features["cell"] != name].reset_index(drop=True)
 
     def rename_cell(self, old: str, new: str):
         """Rename a cell (index label)."""
@@ -700,6 +721,7 @@ class tsDatabase:
             logger.warning("Cell %r not found", old)
             return
         self.cellindex = self.cellindex.rename(index={old: new})
+        self.features = self.features.assign(cell=self.features["cell"].replace({old: new}))
 
     def cell_names(self) -> List[str]:
         return list(self.cellindex.index)
@@ -874,8 +896,8 @@ class tsDatabase:
         return path
 
     def load_xlsx(self, path: str):
-        """Load from a multi-sheet Excel workbook."""
-        self.cellindex = pd.read_excel(path, sheet_name="CellIndex", index_col=0)
+        """Load from a multi-sheet Excel workbook (a path or a binary file object)."""
+        self.cellindex = pd.read_excel(path, sheet_name="CellIndex", index_col=0, converters={0: str})
         self.cellindex.index.name = "cell"
 
         try:
@@ -898,16 +920,18 @@ class tsDatabase:
         try:
             cfg = pd.read_excel(path, sheet_name="_config")
             cfg_dict = dict(zip(cfg["key"], cfg["value"]))
-            self.path = cfg_dict.get("path", self.path)
+            if isinstance(cfg_dict.get("path"), str):  # an empty cell reads as NaN
+                self.path = cfg_dict["path"]
         except Exception:
             pass
 
         try:
-            self.features = pd.read_excel(path, sheet_name="Features")
+            self.features = pd.read_excel(path, sheet_name="Features",
+                                          dtype={c: str for c in _TEXT_COLS})
         except Exception:
             self.clear_features()
 
-        self._save_path = path
+        self._save_path = path if isinstance(path, (str, os.PathLike)) else None
         logger.info("Database loaded from %s (%d cells)", path, len(self.cellindex))
 
     # ------------------------------------------------------------------
@@ -1197,9 +1221,10 @@ class tsDatabase:
         Each CSV row is matched to a recording by comparing its
         ``filename_col`` value's *stem* (basename without extension)
         against the file ids/paths stored in the database's protocol
-        columns. Matched feature values are appended to :attr:`features`
-        (one row per matched recording), with columns renamed to
-        ``{prefix}{feature}``. Non-feature link columns
+        columns. Matched feature values go to :attr:`features` (one row
+        per matched CSV row), with columns renamed to
+        ``{prefix}{feature}``; rows imported earlier for the same
+        recording and prefix are replaced (see :meth:`add_features`). Non-feature link columns
         (``foldername``/``folder``/``protocol``/``filepath``) are skipped.
 
         Parameters
@@ -1218,7 +1243,7 @@ class tsDatabase:
         Returns
         -------
         dict
-            ``{matched, unmatched, feature_cols, samples_unmatched}``.
+            ``{matched, unmatched, replaced, feature_cols, samples_unmatched}``.
         """
         spike_df = pd.read_csv(csv_path)
         if filename_col not in spike_df.columns:
@@ -1227,88 +1252,172 @@ class tsDatabase:
                 f"found {list(spike_df.columns)}"
             )
 
+        return self.add_features(spike_df, prefix=prefix, filename_col=filename_col,
+                                 create_missing=create_missing)
+
+    def _file_index(self) -> Dict[str, List[Tuple[str, str, Optional[str], str]]]:
+        """File stem -> [(cell, base protocol, condition, stored value), ...] over the protocol columns."""
+        index: Dict[str, List[Tuple[str, str, Optional[str], str]]] = {}
+        for col in self.get_protocol_columns():
+            base, cond = self.protocol_base_name(col), self.protocol_condition(col)
+            for cell, val in self.cellindex[col].items():
+                if pd.isna(val):
+                    continue
+                for tok in (t.strip() for t in str(val).split(";")):
+                    if tok:
+                        index.setdefault(_file_stem(tok), []).append((str(cell), base, cond, tok))
+        return index
+
+    def add_features(self, df: pd.DataFrame, *,
+                     prefix: str,
+                     filename_col: str = "filename",
+                     create_missing: bool = False,
+                     default_protocol: str = "spike_analysis",
+                     use_row_protocol: bool = True) -> Dict[str, Any]:
+        """Attach a computed-feature table (one or more rows per recording) to the cells.
+
+        Rows are matched to the recordings in the protocol columns by path when both sides have
+        one, otherwise by file stem. Matched rows go to :attr:`features` with the feature columns
+        renamed to ``{prefix}{feature}``. Rows of the same recording that were added earlier with
+        the same *prefix* are replaced, so analysing a file again updates it.
+
+        With *create_missing*, a recording that is not in the database gets a new cell named after
+        the file, assigned under the row's ``protocol`` (if *use_row_protocol*) or *default_protocol*.
+
+        Returns ``{matched, unmatched, replaced, feature_cols, samples_unmatched}``.
+        """
+        if filename_col not in df.columns:
+            raise ValueError(f"the feature table must contain a {filename_col!r} column; "
+                             f"found {list(df.columns)}")
         link_like = {
             filename_col.lower(), "foldername", "folder", "protocol",
             "filename", "filepath", "file_path", "path",
         }
-        feature_cols = [c for c in spike_df.columns if c.lower() not in link_like]
-
-        # Build stem -> [(cell, base_protocol, condition), ...] lookup
-        stem_index: Dict[str, List[Tuple[str, str, Optional[str]]]] = {}
-        for cell in self.cellindex.index:
-            for col in self.get_protocol_columns():
-                try:
-                    val = self.cellindex.loc[cell, col]
-                except KeyError:
-                    continue
-                if pd.isna(val) or not str(val).strip():
-                    continue
-                base = self.protocol_base_name(col)
-                cond = self.protocol_condition(col)
-                for tok in str(val).split(";"):
-                    tok = tok.strip()
-                    if not tok:
-                        continue
-                    stem = os.path.splitext(os.path.basename(tok))[0]
-                    stem_index.setdefault(stem, []).append((str(cell), base, cond))
+        feature_cols = [c for c in df.columns if str(c).lower() not in link_like]
+        index = self._file_index()
 
         matched = 0
         unmatched = 0
         samples_unmatched: List[str] = []
         new_rows: List[Dict[str, Any]] = []
-
-        for _, row in spike_df.iterrows():
+        for row in df.to_dict(orient="records"):
             raw_name = row[filename_col]
             if pd.isna(raw_name):
                 continue
-            stem = os.path.splitext(os.path.basename(str(raw_name)))[0]
-            targets = stem_index.get(stem)
-
+            raw_name = str(raw_name)
+            stem = _file_stem(raw_name)
+            targets = [t for t in index.get(stem, []) if _same_file(raw_name, t[3])]
             if not targets:
-                if create_missing:
-                    cell = stem
-                    if cell not in self.cellindex.index:
-                        self.add_cell(cell)
-                    proto = str(row.get("protocol", "") or "").strip() or "spike_analysis"
-                    self.assign_file(cell, proto, str(raw_name))
-                    targets = [(cell, proto, None)]
-                else:
+                if not create_missing:
                     unmatched += 1
                     if len(samples_unmatched) < 10:
-                        samples_unmatched.append(str(raw_name))
+                        samples_unmatched.append(raw_name)
                     continue
+                cell, n = stem, 2
+                while cell in self.cellindex.index and stem in index:
+                    cell, n = f"{stem}_{n}", n + 1  # another file of the same name
+                if cell not in self.cellindex.index:
+                    self.add_cell(cell)
+                proto = row.get("protocol") if use_row_protocol else None
+                proto = "" if proto is None or pd.isna(proto) else str(proto).strip()
+                proto = proto or default_protocol
+                self.assign_file(cell, proto, raw_name, append=True)
+                targets = [(cell, self.protocol_base_name(proto), self.protocol_condition(proto), raw_name)]
+                index.setdefault(stem, []).extend(targets)
 
-            for cell, base, cond in targets:
-                rec: Dict[str, Any] = {
-                    "cell": cell,
-                    "protocol": base,
-                    "condition": cond,
-                    "source_file": str(raw_name),
-                }
-                for fc in feature_cols:
-                    rec[f"{prefix}{fc}"] = row[fc]
-                new_rows.append(rec)
+            for cell, base, cond, _tok in targets:
+                new_rows.append({
+                    "cell": cell, "protocol": base, "condition": cond, "source_file": raw_name,
+                    **{f"{prefix}{c}": row[c] for c in feature_cols},
+                })
                 matched += 1
 
+        replaced = 0
         if new_rows:
             add_df = pd.DataFrame(new_rows)
-            if self.features.empty:
-                self.features = add_df
-            else:
-                self.features = pd.concat(
-                    [self.features, add_df], ignore_index=True,
-                )
+            replaced = self._drop_feature_rows(add_df, prefix)
+            self.features = (add_df if self.features.empty
+                             else pd.concat([self.features, add_df], ignore_index=True))
 
         logger.info(
-            "import_spike_data: %d matched, %d unmatched, %d feature columns",
-            matched, unmatched, len(feature_cols),
+            "add_features: %d matched (%d rows replaced), %d unmatched, %d feature columns",
+            matched, replaced, unmatched, len(feature_cols),
         )
         return {
             "matched": matched,
             "unmatched": unmatched,
+            "replaced": replaced,
             "feature_cols": [f"{prefix}{c}" for c in feature_cols],
             "samples_unmatched": samples_unmatched,
         }
+
+    def _drop_feature_rows(self, new: pd.DataFrame, prefix: str) -> int:
+        """Drop the stored *prefix* rows of the recordings in *new*; returns how many."""
+        if self.features.empty:
+            return 0
+
+        def keys(frame):
+            link = frame[["cell", "protocol", "condition"]].astype(object)
+            link = link.where(link.notna(), "").astype(str)
+            return list(zip(link["cell"], link["protocol"], link["condition"],
+                            frame["source_file"].map(lambda f: _file_stem(str(f)))))
+
+        cols = [c for c in self.features.columns
+                if c not in self.FEATURE_LINK_COLS and str(c).startswith(prefix)]
+        fresh = set(keys(new))
+        stale = (np.array([k in fresh for k in keys(self.features)], dtype=bool)
+                 & self.features[cols].notna().any(axis=1).to_numpy(dtype=bool))
+        self.features = self.features[~stale].reset_index(drop=True)
+        return int(stale.sum())
+
+    # ------------------------------------------------------------------
+    # Long square features and the DANDI atlas map
+    # ------------------------------------------------------------------
+
+    #: Prefixes of the long square features and of their place on the DANDI atlas map.
+    LONG_SQUARE_PREFIX = "long_square."
+    ATLAS_PREFIX = "atlas."
+
+    def add_long_square(self, df: pd.DataFrame, *, create_missing: bool = True) -> Dict[str, Any]:
+        """Add a LongSquareAnalysis table (one row per recording; "file" or "filename" column).
+
+        New recordings get a cell each. The columns per current step above rheobase
+        (``ap_1_width_3_long_square``) are left out: there are over a thousand, and different ones for
+        each cell. Returns the :meth:`add_features` summary.
+        """
+        name_col = "file" if "file" in df.columns else "filename"
+        keep = [c for c in df.columns
+                if not ((m := _ABOVE_RHEO_RE.search(str(c))) and m.group(1) != "0")]
+        return self.add_features(df[keep], prefix=self.LONG_SQUARE_PREFIX, filename_col=name_col,
+                                 create_missing=create_missing, default_protocol="long_square",
+                                 use_row_protocol=False)
+
+    def long_square_table(self) -> pd.DataFrame:
+        """The stored long square rows with their original column names, plus "cell" and "file".
+        The index is that of :attr:`features`."""
+        cols = [c for c in self.features.columns if str(c).startswith(self.LONG_SQUARE_PREFIX)]
+        rows = self.features[self.features[cols].notna().any(axis=1).astype(bool)] if cols \
+            else self.features.iloc[:0]
+        out = rows[cols].rename(columns=lambda c: c[len(self.LONG_SQUARE_PREFIX):])
+        out.insert(0, "cell", rows["cell"])
+        out.insert(1, "file", rows["source_file"])
+        return out
+
+    def map_to_atlas(self) -> pd.DataFrame:
+        """Place every recording with long square features on the DANDI atlas map.
+
+        The result (``atlas.map_x``, ``atlas.fine_cluster``, ...; see
+        :func:`gigaseal.database.atlas_map.map_cells`) is stored in the recording's row of
+        :attr:`features` and returned without the prefix. Each recording is placed on its own: a
+        merged per-cell row could mix features of several files.
+        """
+        from gigaseal.database.atlas_map import MAP_COLUMNS, map_cells
+
+        mapped = map_cells(self.long_square_table())
+        stored = mapped.rename(columns=lambda c: f"{self.ATLAS_PREFIX}{c}").reindex(self.features.index)
+        old = [f"{self.ATLAS_PREFIX}{c}" for c in MAP_COLUMNS]
+        self.features = pd.concat([self.features.drop(columns=old, errors="ignore"), stored], axis=1)
+        return mapped
 
     def get_features(self, merge: bool = False) -> pd.DataFrame:
         """Return the feature store.

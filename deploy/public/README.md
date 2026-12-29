@@ -43,6 +43,24 @@ Optional variables:
 | `GIGASEAL_DANDI_API_URL` | `https://api.dandiarchive.org/api` | DANDI API base (e.g. the sandbox instance). |
 | `GIGASEAL_DANDI_MAX_CONCURRENT` | `2` | Simultaneous DANDI downloads; more get HTTP 429. |
 
+## DANDI atlas map
+
+Jobs with long square features are placed on the DANDI atlas map (bundled, ~1 MB;
+no domain adaptation). Cells can be collected in a database that lives in the
+session folder and is deleted with it (at most 5 per session). Uploaded database
+workbooks are refused if they unpack to more than 40 MB.
+
+### Memory
+
+Measured with gunicorn as in the Dockerfile, atlas preset, one job at a time:
+212 MB idle, 456 MB peak for a 7 MB NWB, 747 MB peak for a 15 MB NWB. Two jobs
+may run at once (`max_concurrent_jobs`), so allow about 1.5–2 GB.
+
+- **Railway** (limits per [plan](https://docs.railway.com/reference/pricing/plans),
+  December 2026): Free 0.5 GB is too small, Trial 1 GB fits one such job at a
+  time, Hobby is plenty.
+- **Fly**: the 512 MB in `fly.toml` is too small for the larger file.
+
 ## Defense layers (all enabled by `PROFILE=public`)
 
 1. **Session quota** — 5 files × 50 MB enforced in [`session.py`](../../gigaseal/webViz/analysis_web/session.py).

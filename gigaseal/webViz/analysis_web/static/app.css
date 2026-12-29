@@ -215,6 +215,46 @@ button.mini { padding: 1px 6px; font-size: 11px; margin-right: 8px; }
 #preset-doc { font-size: 12px; }
 #custom-block { margin-top: 8px; }
 
+/* DANDI atlas map */
+.atlas-panel { margin: 0 10px 10px; }
+.atlas-panel a { color: var(--accent); }
+.atlas-intro, .atlas-keep { margin: 0 0 8px; font-size: 12px; }
+.atlas-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; font-size: 12px; color: var(--muted); }
+.atlas-controls select { width: auto; max-width: 260px; }
+.atlas-group { display: inline-flex; align-items: center; gap: 6px; }
+[hidden] { display: none !important; }
+.atlas-status { flex: 1 1 240px; }
+.atlas-status.error { color: var(--danger); }
+.atlas-status.ok { color: var(--ok); }
+.file-btn { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 13px; cursor: pointer; }
+.file-btn:focus-within { outline: 2px solid var(--accent); }
+.file-btn input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.db-conflict { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: #fbbf24; margin-bottom: 8px; }
+.atlas-chips { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+.chip { padding: 2px 8px; font-size: 12px; border-radius: 12px; }
+.chip[aria-pressed="true"] { border-color: var(--text); }
+.chip i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
+.atlas-body { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 10px; height: 600px; }
+.atlas-plot { min-width: 0; height: 100%; }
+.atlas-cells { overflow: auto; font-size: 12px; }
+.atlas-cell { border-bottom: 1px solid var(--border); }
+.atlas-cell-head { display: flex; justify-content: space-between; gap: 8px; width: 100%; background: none; border: none; border-radius: 4px; text-align: left; }
+.atlas-cell-head .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atlas-cell-head .tagline { color: var(--muted); flex: none; }
+.atlas-cell.open > .atlas-cell-head { background: var(--panel-2); font-weight: 600; }
+.atlas-detail { padding: 2px 10px 10px; overflow-wrap: anywhere; }
+.atlas-detail p { margin: 6px 0; }
+.atlas-detail .note { color: #fbbf24; }
+.atlas-detail h4 { margin: 10px 0 4px; font-size: 12px; }
+.neighbour { padding: 6px 0; border-top: 1px solid var(--border); }
+.neighbour-traces { display: flex; gap: 6px; margin-top: 4px; }
+.neighbour-traces a { flex: 1; min-width: 0; }
+.neighbour-traces img { width: 100%; background: white; border-radius: 4px; }
+@media (max-width: 900px) {
+  .atlas-body { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .atlas-plot { height: 60vh; }
+}
+
 /* Tabulator dark theme overrides (Tabulator's default theme is light,
    including the frozen-column and header backgrounds). */
 .tabulator { background: var(--panel); border-color: var(--border); font-size: 12px; }

@@ -19,6 +19,7 @@ A Python package for batch electrophysiology feature extraction, analysis, and v
 - **Machine Learning**: UMAP/t-SNE dimensionality reduction, clustering, and outlier detection
 - **Desktop GUI**: PySide6-based application for interactive analysis and visualization
 - **Web Visualization**: Flask-based dashboard for data exploration and sharing
+- **DANDI Atlas Map**: Place your cells among ~16,000 public DANDI recordings, and keep them in a database shared by the web app, the CLI and the desktop
 - **Multiple Export Formats**: CSV, Excel, and Prism-compatible outputs
 
 ## Installation
@@ -82,6 +83,23 @@ Besides uploads, it can import public icephys NWB files straight from the
 [DANDI Archive](https://dandiarchive.org): paste a file or dandiset link
 (e.g. `https://dandiarchive.org/dandiset/000020`) and pick files to analyse.
 
+The "DANDI atlas features (long square)" preset also places each recording on
+the DANDI atlas map, lists its nearest atlas cells, and can add it to a
+database. Databases are temporary on a public server and persistent on a lab
+server ([deploy/lab/README.md](deploy/lab/README.md)). The map does not correct
+for differences between labs; [patchOTDA](https://github.com/smestern/pypatchOTDA)
+does.
+
+### Databases and the atlas map from the command line
+
+```bash
+# Analyse a folder of ABF/NWB files into a database (.xlsx, .csv or .h5ad)
+gigaseal build-database FOLDER -o lab.xlsx
+
+# Place an existing long square results table on the atlas map
+gigaseal map-atlas results.csv -o mapped.csv
+```
+
 ## Supported File Formats
 
 - **ABF** (Axon Binary Format) - Primary format via pyABF
@@ -137,6 +155,7 @@ gigaseal/
 ├── dataset.py           # Data container classes
 ├── QC.py                # Quality control metrics
 ├── cli.py               # Command line interface
+├── database/            # Cell database (tsDatabase) and DANDI atlas map
 ├── gui/                 # PySide6 GUI application
 └── webViz/              # Flask web visualization
 ```

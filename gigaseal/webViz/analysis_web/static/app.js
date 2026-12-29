@@ -1,6 +1,8 @@
 // gigaseal analysis web — frontend controller.
 // Plain ES module; no build step.
 
+import { initAtlas, showJob } from "./atlas.js";
+
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -50,6 +52,7 @@ async function init() {
   state.config = await api("/api/config");
   await refreshFiles();
   await loadAnalyses();
+  await initAtlas({ api, esc, download });
 }
 
 // ---------------------------------------------------------------- files
@@ -829,6 +832,7 @@ function renderResults(job) {
     atlas.hidden = !job.atlas_csv;
     atlas.disabled = !job.atlas_csv;
   }
+  showJob(job);
   if ((job.sheets || []).length) showSheet(job.sheets[0].name);
 }
 

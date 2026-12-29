@@ -335,7 +335,7 @@ def main(database_file=None, config=None, static=False):
     visible_cols = np.unique(visible_cols)
     visible_cols = np.setdiff1d(visible_cols, config.file_index)
     #remove cols that are marked as links
-    link_cols = [x for x in config.table_spec if 'links' in config.table_spec[x]]
+    link_cols = [x for x in (config.table_spec or {}) if 'links' in config.table_spec[x]]
     visible_cols = np.setdiff1d(visible_cols, link_cols)
     #remove file_index if its there
     if config.hidden_table is not None:

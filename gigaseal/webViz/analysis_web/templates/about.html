@@ -31,8 +31,8 @@
     <ul>
       <li><strong>public</strong> — caps uploads at 5 files × 50 MB, anonymous,
         rate-limited. The instance you're using right now.</li>
-      <li><strong>lab</strong> — no caps, optional bearer-token auth, optional
-        NFS-mounted server-side file picker. Run it on a lab VM.</li>
+      <li><strong>lab</strong> — no caps, optional bearer-token auth, and
+        cell databases that are kept and shared. Run it on a lab VM.</li>
     </ul>
 
     <h2 id="dandi">public data from DANDI</h2>
@@ -68,6 +68,42 @@
       dandiset.
     </p>
 
+    <h2 id="atlas">the DANDI atlas map</h2>
+    <p>
+      The map is a stored 2D layout (UMAP) of about 16,000 public intracellular
+      recordings. Run <em>DANDI atlas features (long square)</em> and each of your
+      recordings is compared with them on ten features: input resistance,
+      membrane time constant, resting potential, sag, latency, and the threshold,
+      peak, upstroke, width and trough of the first spike at rheobase.
+    </p>
+    <ul>
+      <li><strong>Position</strong>: the most central of its 15 nearest atlas
+        cells. <strong>Cluster</strong>: the one most of those 15 are in; the
+        percentage is how many agree.</li>
+      <li><strong>How far to trust it</strong>: with each atlas cell's whole
+        dandiset left out, this finds the cluster of about 88% of cells and the
+        sub-cluster of about 79%. The clusters are groups of similar recordings,
+        not established cell types.</li>
+      <li><strong>Species and brain region</strong> are shown for the neighbours
+        only. Neighbours share a cell's species about half of the time, so do not
+        read them as a prediction.</li>
+      <li><strong>Differences between labs are not corrected.</strong> If your
+        temperature, solutions or rig shift the features, your cells shift on the
+        map too. <a href="https://github.com/smestern/pypatchOTDA" target="_blank" rel="noopener">patchOTDA</a>
+        can correct for that: use the <em>patchOTDA CSV</em> button.</li>
+      <li><strong>Check</strong> marks a cell placed with a caution (a missing
+        feature, a value outside the plausible range, or few similar atlas cells).
+        <strong>Not placed</strong> means fewer than six of the ten features could
+        be measured.</li>
+    </ul>
+    <p>
+      Results can be added to a database, an Excel workbook that also opens in the
+      gigaseal desktop database builder.
+      {% if profile == 'public' %}Here it is private to your session and deleted
+      with it, so download it to keep it.{% else %}On this server databases are kept
+      and shared with everyone who can log in.{% endif %}
+    </p>
+
     <h2 id="self-host">self-host with Docker</h2>
     <pre><code>git clone https://github.com/smestern/gigaseal
 cd gigaseal
@@ -75,8 +111,7 @@ docker build -t gigaseal-web .
 docker run -p 8000:8000 \
   -e GIGASEAL_WEB_PROFILE=lab \
   -e GIGASEAL_API_TOKEN=changeme \
-  -v /path/to/abfs:/data:ro \
-  -e GIGASEAL_SERVER_PATH_ROOT=/data \
+  -v gigaseal-databases:/var/lib/gigaseal/databases \
   gigaseal-web
 </code></pre>
 

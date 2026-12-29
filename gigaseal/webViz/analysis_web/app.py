@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import gzip
+import hashlib
+import hmac
 import io
 import logging
 import re
@@ -13,6 +16,7 @@ from flask import (
     Flask,
     abort,
     jsonify,
+    redirect,
     request,
     send_file,
     session as flask_session,
@@ -20,10 +24,12 @@ from flask import (
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 from werkzeug.middleware.proxy_fix import ProxyFix
 
+from . import atlas_view
 from . import results as results_mod
 from .config import WebConfig, get_config
 from . import dandi as dandi_mod
 from .dandi import DandiClient, DandiError
+from .databases import DatabaseStore, ExistingRecordings
 from .jobs import Job, JobManager, JobRejected
 from .json_provider import SafeJSONProvider
 from .presets import get_preset, list_presets
@@ -77,9 +83,11 @@ def create_app(config: Optional[WebConfig] = None) -> Flask:
 
     sessions = SessionStore(cfg)
     jobs = JobManager(cfg)
+    databases = DatabaseStore(cfg, sessions)
     app.extensions["gigaseal_config"] = cfg
     app.extensions["gigaseal_sessions"] = sessions
     app.extensions["gigaseal_jobs"] = jobs
+    app.extensions["gigaseal_databases"] = databases
     # Looked up per request so tests (or operators) can swap the client.
     app.extensions["gigaseal_dandi"] = DandiClient(cfg.dandi_api_url)
     app.extensions["gigaseal_dandi_slots"] = threading.BoundedSemaphore(
@@ -90,6 +98,7 @@ def create_app(config: Optional[WebConfig] = None) -> Flask:
     _register_rate_limit(app, cfg)
     _register_error_handlers(app)
     _register_routes(app, cfg, sessions, jobs)
+    _register_atlas_routes(app, sessions, jobs, databases)
 
     return app
 
@@ -103,21 +112,31 @@ def _register_auth(app: Flask, cfg: WebConfig) -> None:
     if not cfg.require_auth or not cfg.api_token:
         return
 
-    expected = cfg.api_token
+    expected = cfg.api_token.encode("utf-8")
+    # What the signed cookie carries once a browser has shown the token: a digest, because the
+    # cookie is readable, and one that changes with the token, so a new token logs everyone out.
+    grant = hmac.new(str(cfg.secret_key).encode("utf-8"), expected, hashlib.sha256).hexdigest()
 
     @app.before_request
     def _check_token():
-        # Static assets are public so the login banner can render; the
-        # health probe must work without credentials.
+        # Static assets are public; the health probe must work without credentials.
         if request.path.startswith("/static/") or request.path == "/healthz":
             return None
         header = request.headers.get("Authorization", "")
         token = header.removeprefix("Bearer ").strip()
-        if not token:
-            token = request.args.get("token", "")
-        if token != expected:
-            return jsonify({"error": "authentication required"}), 401
-        return None
+        if token:
+            if hmac.compare_digest(token.encode("utf-8"), expected):
+                return None
+        elif "token" in request.args:
+            if hmac.compare_digest(request.args["token"].encode("utf-8"), expected):
+                flask_session["grant"] = grant
+                flask_session.permanent = True
+                if request.method == "GET" and request.path == "/":
+                    return redirect("/")  # keep the token out of the address bar and history
+                return None
+        elif hmac.compare_digest(str(flask_session.get("grant", "")), grant):
+            return None
+        return jsonify({"error": "authentication required: open this site once with /?token=<your token>"}), 401
 
 
 def _register_rate_limit(app: Flask, cfg: WebConfig) -> None:
@@ -161,6 +180,10 @@ def _register_error_handlers(app: Flask) -> None:
     @app.errorhandler(JobRejected)
     def _busy(exc: JobRejected):
         return jsonify({"error": str(exc)}), 429
+
+    @app.errorhandler(ExistingRecordings)
+    def _existing(exc: ExistingRecordings):
+        return jsonify({"error": str(exc), "existing": exc.names}), 409
 
     @app.errorhandler(RequestEntityTooLarge)
     def _too_big(_exc):
@@ -269,6 +292,15 @@ def _coerce_param(ptype: str, raw: Any) -> Any:
     return str(raw)
 
 
+def _get_finished_job(sessions: SessionStore, jobs: JobManager, job_id: str) -> Job:
+    job = jobs.get(_current_sid(sessions), job_id)
+    if job is None:
+        abort(404, description="job not found")
+    if job.status != "done" or not job.sheets:
+        abort(404, description="result not available")
+    return job
+
+
 def _register_routes(
     app: Flask, cfg: WebConfig, sessions: SessionStore, jobs: JobManager
 ) -> None:
@@ -292,6 +324,7 @@ def _register_routes(
             has_demo=bool(cfg.demo_dataset_path),
             allow_server_paths=cfg.allow_server_paths,
             allow_dandi=cfg.allow_dandi,
+            shared_databases=cfg.database_root is not None,
         )
 
     @app.get("/about")
@@ -580,13 +613,7 @@ def _register_routes(
         return jsonify(job.to_dict()), 202
 
     def _finished_job(job_id: str) -> Job:
-        sid = _current_sid(sessions)
-        job = jobs.get(sid, job_id)
-        if job is None:
-            abort(404, description="job not found")
-        if job.status != "done" or not job.sheets:
-            abort(404, description="result not available")
-        return job
+        return _get_finished_job(sessions, jobs, job_id)
 
     @app.get("/api/jobs/<job_id>")
     def api_job_status(job_id: str):
@@ -686,3 +713,108 @@ def _register_routes(
             return jsonify({"error": "'columns' must be an object and 'sheets' a list"}), 400
         sheets = results_mod.apply_selection(job.sheets, columns=columns, only=only)
         return _send_export(job, fmt, sheets, body.get("sheet"))
+
+
+def _register_atlas_routes(
+    app: Flask, sessions: SessionStore, jobs: JobManager, databases: DatabaseStore
+) -> None:
+    """The DANDI atlas map and the cell databases."""
+
+    limit = _maybe_limit(app)
+
+    def _job_table(job_id: str):
+        from gigaseal.database.atlas import find_atlas_table
+
+        table = find_atlas_table(_get_finished_job(sessions, jobs, job_id).sheets)
+        if table is None:
+            abort(404, description="this job has no long square features to map")
+        return table
+
+    def _neighbours(table):
+        try:
+            row, k = int(request.args.get("row", 0)), int(request.args.get("k", 5))
+        except ValueError:
+            abort(400, description="'row' and 'k' must be integers")
+        if not 0 <= row < len(table):
+            abort(404, description="no such recording")
+        k = min(max(k, 1), atlas_view.MAX_NEIGHBOURS)
+        return jsonify({"row": row, "neighbours": atlas_view.neighbour_view(table, row, k)})
+
+    @app.get("/api/atlas/reference")
+    def api_atlas_reference():
+        """Every atlas cell's map position and what it can be coloured by."""
+        body = atlas_view.reference_payload()
+        response = app.response_class(mimetype="application/json")
+        response.headers["Vary"] = "Accept-Encoding"
+        if "gzip" in request.accept_encodings:
+            response.set_data(body)
+            response.headers["Content-Encoding"] = "gzip"
+        else:
+            response.set_data(gzip.decompress(body))
+        response.headers["Cache-Control"] = "private, no-cache"  # reuse the copy, after asking
+        response.add_etag()
+        return response.make_conditional(request)
+
+    @app.get("/api/jobs/<job_id>/atlas-map")
+    def api_job_map(job_id: str):
+        return jsonify({"cells": atlas_view.map_view(_job_table(job_id))})
+
+    @app.get("/api/jobs/<job_id>/atlas-map/neighbours")
+    def api_job_neighbours(job_id: str):
+        """The ``?k=`` atlas cells nearest to recording ``?row=``."""
+        return _neighbours(_job_table(job_id))
+
+    @app.get("/api/databases")
+    def api_databases():
+        sid = _current_sid(sessions)
+        return jsonify({"shared": databases.shared, "databases": databases.list(sid)})
+
+    @app.post("/api/databases")
+    @limit
+    def api_create_database():
+        body = request.get_json(silent=True) or {}
+        name = databases.create(_current_sid(sessions), str(body.get("name") or ""))
+        return jsonify({"name": name}), 201
+
+    @app.post("/api/databases/<name>/upload")
+    @limit
+    def api_upload_database(name: str):
+        """Store an uploaded database workbook (form field ``file``) under a new name."""
+        storage = request.files.get("file")
+        if storage is None:
+            return jsonify({"error": "no file in upload"}), 400
+        name = databases.upload(_current_sid(sessions), name, storage.stream)
+        return jsonify({"name": name}), 201
+
+    @app.post("/api/databases/<name>/cells")
+    @limit
+    def api_add_to_database(name: str):
+        """Add a job's long square results. Body: ``{"job_id": ..., "on_existing": "replace"|"skip"?}``.
+
+        Responds 409 with ``existing`` (file names) when some are stored already and
+        ``on_existing`` is not given."""
+        body = request.get_json(silent=True) or {}
+        table = _job_table(str(body.get("job_id") or ""))
+        return jsonify(databases.add_long_square(
+            _current_sid(sessions), name, table, on_existing=body.get("on_existing")))
+
+    @app.delete("/api/databases/<name>/cells/<path:cell>")
+    @limit
+    def api_remove_from_database(name: str, cell: str):
+        databases.remove_cell(_current_sid(sessions), name, cell)
+        return jsonify({"removed": cell})
+
+    @app.get("/api/databases/<name>/atlas-map")
+    def api_database_map(name: str):
+        table = databases.recordings(_current_sid(sessions), name)
+        return jsonify({"cells": atlas_view.map_view(table)})
+
+    @app.get("/api/databases/<name>/atlas-map/neighbours")
+    def api_database_neighbours(name: str):
+        return _neighbours(databases.recordings(_current_sid(sessions), name))
+
+    @app.get("/api/databases/<name>/export.xlsx")
+    def api_export_database(name: str):
+        data = databases.read_bytes(_current_sid(sessions), name)
+        return send_file(io.BytesIO(data), mimetype=_EXPORT_MIMETYPES["xlsx"], as_attachment=True,
+                         download_name=f"{name}.xlsx")

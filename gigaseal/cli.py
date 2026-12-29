@@ -62,8 +62,8 @@ _GUI_LAUNCHERS: Dict[str, Dict[str, str]] = {
         "desc": "Spike detection GUI (legacy spikeFinder)",
     },
     "database-builder": {
-        "module": "gigaseal.gui.databaseBuilder",
-        "attr": "run",
+        "module": "gigaseal.gui.database_builder",
+        "attr": "main",
         "desc": "Database builder GUI",
     },
     "csv-editor": {
@@ -224,6 +224,32 @@ def _build_parser() -> argparse.ArgumentParser:
         "--sheet", default=None,
         help="Workbook sheet holding the long_square Raw table (default: found automatically)",
     )
+
+    # --- map-atlas ------------------------------------------------------
+    p_map = sub.add_parser(
+        "map-atlas",
+        help="Place saved long_square results on the DANDI atlas map",
+    )
+    p_map.add_argument("results", help="long_square results (.xlsx or .csv), an atlas CSV, or a database workbook")
+    p_map.add_argument("-o", "--output", default=None, help="Output CSV path (default: <results>_map.csv)")
+    p_map.add_argument(
+        "--sheet", default=None,
+        help="Workbook sheet holding the long_square Raw table (default: found automatically)",
+    )
+
+    # --- build-database -------------------------------------------------
+    p_db = sub.add_parser(
+        "build-database",
+        help="Extract long square features from a folder into a database, placed on the DANDI atlas map",
+    )
+    p_db.add_argument("folder", help="Folder of ABF / NWB files (searched recursively)")
+    p_db.add_argument(
+        "-o", "--output", default="database.xlsx",
+        help="Output file: .xlsx (database workbook), .csv or .h5ad (default: database.xlsx)",
+    )
+    p_db.add_argument("--ext", choices=["abf", "nwb"], default=None, help="Only this file type (default: both)")
+    p_db.add_argument("--no-map", action="store_true", help="Do not place the recordings on the DANDI atlas map")
+    p_db.add_argument("--n-jobs", type=int, default=1, help="Parallel workers (default 1)")
 
     return parser
 
@@ -397,32 +423,79 @@ def _cmd_run_module(args: argparse.Namespace, module_name: str) -> int:
     return 0
 
 
-def _cmd_export_atlas(args: argparse.Namespace) -> int:
-    """Write the patchOTDA CSV from a saved long_square results file."""
+def _read_long_square_table(src: Path, sheet: Optional[str] = None):
+    """The long square table in a results file; prints the problem and returns None if there is none."""
     import pandas as pd
-    from .database.atlas import find_atlas_table, is_atlas_table, write_atlas_csv
+    from .database.atlas import find_atlas_table, is_atlas_table
 
-    src = Path(args.results)
     if not src.exists():
         print(f"error: {src} does not exist", file=sys.stderr)
-        return 2
+        return None
     if src.suffix.lower() in (".xlsx", ".xls"):
         sheets = pd.read_excel(src, sheet_name=None)
-        if args.sheet is not None:
-            if args.sheet not in sheets:
-                print(f"error: no sheet {args.sheet!r} in {src} (sheets: {list(sheets)})", file=sys.stderr)
-                return 2
-            df = sheets[args.sheet]
+        if sheet is not None:
+            if sheet not in sheets:
+                print(f"error: no sheet {sheet!r} in {src} (sheets: {list(sheets)})", file=sys.stderr)
+                return None
+            df = sheets[sheet]
+        elif "CellIndex" in sheets:  # a tsDatabase workbook
+            from .database.tsDatabase import tsDatabase
+            db = tsDatabase()
+            db.load_xlsx(str(src))
+            df = db.long_square_table()
         else:
             df = find_atlas_table(sheets)
     else:
         df = pd.read_csv(src)
-    if df is None or not is_atlas_table(df):
+    if df is None or df.empty or not is_atlas_table(df):
         print(f"error: no long_square results in {src}: run `gigaseal long_square` first", file=sys.stderr)
+        return None
+    return df
+
+
+def _cmd_export_atlas(args: argparse.Namespace) -> int:
+    """Write the patchOTDA CSV from a saved long_square results file."""
+    from .database.atlas import write_atlas_csv
+
+    src = Path(args.results)
+    df = _read_long_square_table(src, args.sheet)
+    if df is None:
         return 2
     out = Path(args.output) if args.output else src.with_name(f"{src.stem}_atlas.csv")
     write_atlas_csv(df, out)
     print(f"Wrote atlas CSV for patchOTDA ({len(df)} cell(s)) to {out}")
+    return 0
+
+
+def _cmd_map_atlas(args: argparse.Namespace) -> int:
+    """Write the DANDI atlas map position and cluster of each recording in a results file."""
+    from .database.atlas_map import map_cells
+
+    src = Path(args.results)
+    df = _read_long_square_table(src, args.sheet)
+    if df is None:
+        return 2
+    mapped = map_cells(df)
+    ids = [c for c in ("cell", "Cell ID", "file", "filename") if c in df.columns]
+    out = Path(args.output) if args.output else src.with_name(f"{src.stem}_map.csv")
+    df[ids].join(mapped).to_csv(out, index=False, encoding="utf-8")
+    counts = mapped["map_status"].value_counts()
+    print(f"Wrote {len(mapped)} recording(s) to {out}: "
+          + ", ".join(f"{n} {status}" for status, n in counts.items()))
+    return 0
+
+
+def _cmd_build_database(args: argparse.Namespace) -> int:
+    """Build a long square database from a folder."""
+    from .database.build_database import run_analysis
+
+    try:
+        db = run_analysis(args.folder, outfile=args.output, ext=args.ext, parallel=args.n_jobs > 1,
+                          n_jobs=args.n_jobs, map_atlas=not args.no_map, progress_callback=_print_progress)
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"Wrote {db.cell_count()} cell(s) to {args.output}")
     return 0
 
 
@@ -690,6 +763,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _cmd_convert_config(args)
     if args.command == "export-atlas":
         return _cmd_export_atlas(args)
+    if args.command == "map-atlas":
+        return _cmd_map_atlas(args)
+    if args.command == "build-database":
+        return _cmd_build_database(args)
 
     # Otherwise it must be one of the auto-generated per-module subcommands.
     if get(args.command) is not None:

@@ -24,9 +24,13 @@ services:
       GIGASEAL_SECRET_KEY: "${GIGASEAL_SECRET_KEY:-}"
     volumes:
       - sessions:/var/lib/gigaseal/sessions
+      # The shared cell databases (.xlsx). Back this one up.
+      - databases:/var/lib/gigaseal/databases
+      # For the server-side file picker, which is not available yet.
       # Mount your shared lab data here (read-only). Match
       # GIGASEAL_SERVER_PATH_ROOT in .env to this container path.
       - "${GIGASEAL_DATA_DIR:-./data}:/data:ro"
 
 volumes:
   sessions:
+  databases:

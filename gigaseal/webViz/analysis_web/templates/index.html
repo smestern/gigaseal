@@ -127,7 +127,8 @@
         <button id="export-xlsx" type="button" disabled title="all sheets, one workbook">Excel (all sheets)</button>
         <button id="export-zip" type="button" disabled title="one CSV per sheet">CSVs (.zip)</button>
         <button id="export-csv" type="button" disabled title="the sheet shown below">CSV (this sheet)</button>
-        <button id="export-atlas" type="button" hidden disabled title="long square features as the DANDI atlas CSV the patchOTDA app maps">patchOTDA CSV</button>
+        <button id="export-atlas" type="button" hidden disabled title="long square features for patchOTDA, which can also correct for differences between your recordings and a reference (domain adaptation)">patchOTDA CSV</button>
+        <button id="atlas-jump" type="button" hidden>DANDI atlas map ↓</button>
         <span id="row-count" class="muted"></span>
       </div>
       <div id="sheet-tabs" class="sheet-tabs" role="tablist"></div>
@@ -151,6 +152,40 @@
     </section>
 
   </main>
+
+  <section id="atlas-panel" class="panel atlas-panel">
+    <h2>DANDI atlas map</h2>
+    <p class="muted atlas-intro">
+      Your cells among ~16,000 public recordings, placed by ten long square features.
+      Run “DANDI atlas features (long square)” to fill it.
+      <a href="/about#atlas">How to read this map</a>
+    </p>
+    <div class="atlas-controls">
+      <label>show <select id="atlas-source"></select></label>
+      <span id="db-add-group" class="atlas-group" hidden>
+        <label>add these cells to <select id="db-target"></select></label>
+        <button id="db-add" type="button">add</button>
+      </span>
+      <button id="db-new" type="button">new database</button>
+      <label class="file-btn">upload database<input type="file" id="db-upload" accept=".xlsx" /></label>
+      <button id="db-download" type="button" hidden>download database</button>
+      <span id="atlas-status" class="atlas-status muted" role="status"></span>
+    </div>
+    <div id="db-conflict" class="db-conflict" role="alert" hidden></div>
+    <p class="muted atlas-keep">
+      {% if shared_databases %}Databases are shared with everyone who can open this site.
+      {% else %}Your databases are deleted with your session; download them to keep them.{% endif %}
+      They hold results and file names, not recordings.
+    </p>
+    <div class="atlas-controls">
+      <label>highlight by <select id="atlas-group"></select></label>
+      <div id="atlas-chips" class="atlas-chips" role="group" aria-label="highlight up to three groups"></div>
+    </div>
+    <div class="atlas-body">
+      <div id="atlas-plot" class="atlas-plot"></div>
+      <div id="atlas-cells" class="atlas-cells" aria-label="your cells"></div>
+    </div>
+  </section>
 
   <script type="module" src="{{ url_for('static', filename='app.js') }}"></script>
 </body>

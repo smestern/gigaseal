@@ -10,11 +10,18 @@ Uses the bundled ``data/demo_data_1.abf`` for the round-trip test.
 
 from __future__ import annotations
 
+import gzip
 import io
+import json
 import os
 import time
+import uuid
+import zipfile
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 flask = pytest.importorskip("flask")
@@ -41,7 +48,8 @@ def public_app(tmp_path, monkeypatch):
 @pytest.fixture
 def lab_app(tmp_path, monkeypatch):
     monkeypatch.setenv("GIGASEAL_WEB_PROFILE", "lab")
-    monkeypatch.setenv("GIGASEAL_SESSION_DIR", str(tmp_path))
+    monkeypatch.setenv("GIGASEAL_SESSION_DIR", str(tmp_path / "sessions"))
+    monkeypatch.setenv("GIGASEAL_DATABASE_DIR", str(tmp_path / "databases"))
     monkeypatch.delenv("GIGASEAL_API_TOKEN", raising=False)
     from gigaseal.webViz.analysis_web import create_app, get_config
 
@@ -51,7 +59,8 @@ def lab_app(tmp_path, monkeypatch):
 @pytest.fixture
 def lab_app_with_auth(tmp_path, monkeypatch):
     monkeypatch.setenv("GIGASEAL_WEB_PROFILE", "lab")
-    monkeypatch.setenv("GIGASEAL_SESSION_DIR", str(tmp_path))
+    monkeypatch.setenv("GIGASEAL_SESSION_DIR", str(tmp_path / "sessions"))
+    monkeypatch.setenv("GIGASEAL_DATABASE_DIR", str(tmp_path / "databases"))
     monkeypatch.setenv("GIGASEAL_API_TOKEN", "secret-token")
     from gigaseal.webViz.analysis_web import create_app, get_config
 
@@ -488,3 +497,262 @@ def test_spike_job_tells_user_about_lowpass(lab_app):
     assert len(notes) == 1
     assert notes[0].startswith(
         "spike: demo_data_1.abf: sampled at 50 kHz; low-pass filtering dV/dt at 10 kHz")
+
+
+# ----------------------------------------------------------------------
+# browser login (lab)
+# ----------------------------------------------------------------------
+
+
+def test_lab_token_link_logs_the_browser_in(lab_app_with_auth):
+    client = lab_app_with_auth.test_client()
+    assert client.get("/").status_code == 401
+    assert client.get("/?token=wrong").status_code == 401
+    r = client.get("/?token=secret-token")
+    assert r.status_code == 302 and r.headers["Location"] == "/"  # token out of the address bar
+    assert "secret-token" not in r.headers["Set-Cookie"]
+    assert client.get("/").status_code == 200
+    assert client.get("/api/databases").status_code == 200
+    # another browser is not logged in, and a wrong header is not rescued by the cookie
+    assert lab_app_with_auth.test_client().get("/api/databases").status_code == 401
+    assert client.get("/api/config", headers={"Authorization": "Bearer nope"}).status_code == 401
+
+
+def test_lab_login_ends_when_the_token_changes(tmp_path, monkeypatch):
+    from gigaseal.webViz.analysis_web import create_app, get_config
+
+    monkeypatch.setenv("GIGASEAL_WEB_PROFILE", "lab")
+    monkeypatch.setenv("GIGASEAL_SESSION_DIR", str(tmp_path / "sessions"))
+    monkeypatch.setenv("GIGASEAL_DATABASE_DIR", str(tmp_path / "databases"))
+    monkeypatch.setenv("GIGASEAL_SECRET_KEY", "k")
+    statuses = {}
+    cookie = None
+    for token in ("one", "one", "two"):  # start, restart, restart with a new token
+        monkeypatch.setenv("GIGASEAL_API_TOKEN", token)
+        client = create_app(get_config()).test_client()
+        if cookie is None:
+            client.get("/?token=one")
+            cookie = client.get_cookie("session").value
+        else:
+            client.set_cookie("session", cookie)
+        statuses.setdefault(token, []).append(client.get("/api/config").status_code)
+    assert statuses == {"one": [200, 200], "two": [401]}
+
+
+# ----------------------------------------------------------------------
+# DANDI atlas map and cell databases
+# ----------------------------------------------------------------------
+
+ATLAS_NWB = Path(__file__).parent / "test_data" / "A12_SA_A1_C01.nwb"  # an atlas cell
+
+
+def _finished_job(app, client, names, tau=0.02):
+    """Put a finished long square job in the client's session, without running one."""
+    from gigaseal.webViz.analysis_web.jobs import Job
+
+    client.get("/")
+    with client.session_transaction() as sess:
+        sid = sess["sid"]
+    raw = pd.DataFrame({
+        "filename": names, "feature_schema": "atlas_v1", "input_resistance": 150.0, "tau": tau,
+        "v_baseline": -68.0, "sag_nearest_minus_100": 0.1, "ap_1_threshold_v_0_long_square": -38.0,
+        "ap_1_peak_v_0_long_square": 35.0, "ap_1_upstroke_0_long_square": 250.0,
+        "ap_1_width_0_long_square": 0.0008, "ap_1_fast_trough_v_0_long_square": -50.0,
+        "latency_0_long_square": 0.05,
+    })
+    jobs = app.extensions["gigaseal_jobs"]
+    job = Job(job_id=uuid.uuid4().hex[:12], session_id=sid, label="atlas_long_square",
+              modules=["long_square"], file_paths=[], params={}, selected_sweeps=None, status="done")
+    sheets = OrderedDict(Raw=raw)
+    jobs._add_atlas_map(job, sheets)
+    job.sheets = sheets
+    jobs._jobs[job.job_id] = job
+    return job.job_id
+
+
+def _add(client, name, job_id, **body):
+    return client.post(f"/api/databases/{name}/cells", json={"job_id": job_id, **body})
+
+
+def test_atlas_reference_payload(public_app):
+    client = public_app.test_client()
+    r = client.get("/api/atlas/reference", headers={"Accept-Encoding": "gzip"})
+    assert r.headers["Content-Encoding"] == "gzip" and len(r.data) < 600_000
+    body = json.loads(gzip.decompress(r.data))
+    plain = client.get("/api/atlas/reference")
+    assert "Content-Encoding" not in plain.headers and plain.get_json() == body
+    assert len(body["x"]) == len(body["y"]) == body["n_cells"]
+    for group in body["groups"].values():
+        assert len(group["codes"]) == body["n_cells"] and max(group["codes"]) < len(group["labels"])
+    again = client.get("/api/atlas/reference",
+                       headers={"Accept-Encoding": "gzip", "If-None-Match": r.headers["ETag"]})
+    assert again.status_code == 304
+
+
+@pytest.mark.skipif(not ATLAS_NWB.is_file(), reason="test NWB missing")
+def test_atlas_map_of_a_real_job(public_app):
+    pytest.importorskip("ipfx")
+    client = public_app.test_client()
+    assert _upload(client, "mine.nwb", ATLAS_NWB.read_bytes()).status_code == 200
+    job = _run_job(client, {"preset": "atlas_long_square"})
+    assert job["atlas_map"] is True and "Atlas Map" in [s["name"] for s in job["sheets"]]
+    url = f"/api/jobs/{job['job_id']}/atlas-map"
+    cell, = _strict_json(client.get(url).data)["cells"]
+    assert cell["map_status"] == "mapped" and cell["cell"] == "mine.nwb"
+    near = _strict_json(client.get(f"{url}/neighbours?row=0&k=3").data)["neighbours"]
+    assert len(near) == 3 and near[0]["dandiset"] == "001776" and near[0]["distance"] < 1e-3
+    assert near[0]["traces"]["Trace"].endswith(".svg")
+    assert client.get(f"{url}/neighbours?row=1").status_code == 404
+    assert client.get(f"{url}/neighbours?row=x").status_code == 400
+
+
+def test_map_failure_does_not_fail_the_job(public_app, monkeypatch):
+    import gigaseal.database.atlas_map as atlas_map
+
+    def broken(_df):
+        raise RuntimeError("no atlas")
+
+    monkeypatch.setattr(atlas_map, "map_cells", broken)
+    client = public_app.test_client()
+    job = client.get(f"/api/jobs/{_finished_job(public_app, client, ['a.abf'])}").get_json()
+    assert job["status"] == "done" and job["atlas_map"] is False
+    assert any("no atlas" in w for w in job["warnings"])
+
+
+def test_database_add_replace_skip_remove(lab_app):
+    client = lab_app.test_client()
+    first = _finished_job(lab_app, client, ["a.abf", "b.abf"])
+    second = _finished_job(lab_app, client, ["b.abf", "c.abf"], tau=0.03)
+    assert client.post("/api/databases", json={"name": "PV cells"}).status_code == 201
+    assert client.post("/api/databases", json={"name": "PV cells"}).status_code == 409
+    assert _add(client, "PV cells", first).get_json() == {"added": 2, "replaced": 0, "skipped": 0, "cells": 2}
+
+    clash = _add(client, "PV cells", second)
+    assert clash.status_code == 409 and clash.get_json()["existing"] == ["b.abf"]
+    assert len(client.get("/api/databases/PV cells/atlas-map").get_json()["cells"]) == 2  # nothing changed
+    assert _add(client, "PV cells", second, on_existing="skip").get_json() == \
+        {"added": 1, "replaced": 0, "skipped": 1, "cells": 3}
+
+    def tau(cell):
+        table = lab_app.extensions["gigaseal_databases"].recordings("", "PV cells")
+        return table.set_index("cell").loc[cell, "tau"]
+
+    assert tau("b") == 0.02
+    assert _add(client, "PV cells", second, on_existing="replace").get_json()["replaced"] == 2
+    assert tau("b") == 0.03
+    assert client.delete("/api/databases/PV cells/cells/b").status_code == 200
+    assert client.delete("/api/databases/PV cells/cells/b").status_code == 404
+    cells = client.get("/api/databases/PV cells/atlas-map").get_json()["cells"]
+    assert [c["cell"] for c in cells] == ["a", "c"]
+    assert _add(client, "nope", first).status_code == 404
+    assert _add(client, "PV cells", "nojob").status_code == 404
+
+
+def test_lab_database_outlives_the_app_and_is_shared(lab_app, tmp_path):
+    from gigaseal.webViz.analysis_web import create_app, get_config
+
+    client = lab_app.test_client()
+    client.post("/api/databases", json={"name": "lab"})
+    _add(client, "lab", _finished_job(lab_app, client, ["a.abf"]))
+    other = create_app(get_config()).test_client()  # restarted app, someone else's browser
+    listing = other.get("/api/databases").get_json()
+    assert listing["shared"] is True and [d["name"] for d in listing["databases"]] == ["lab"]
+    assert other.get("/api/databases/lab/atlas-map").get_json()["cells"][0]["map_status"] == "mapped"
+    # the workbook holds no server paths
+    data = other.get("/api/databases/lab/export.xlsx").data
+    text = b"".join(zipfile.ZipFile(io.BytesIO(data)).read(n) for n in zipfile.ZipFile(io.BytesIO(data)).namelist())
+    assert str(tmp_path).encode() not in text
+
+
+def test_public_database_is_private_to_the_session(public_app, tmp_path):
+    mine, other = public_app.test_client(), public_app.test_client()
+    job = _finished_job(public_app, mine, ["a.abf"])
+    mine.post("/api/databases", json={"name": "my cells"})
+    _add(mine, "my cells", job)
+    assert mine.get("/api/databases").get_json()["shared"] is False
+    assert other.get("/api/databases").get_json()["databases"] == []
+    assert other.get("/api/databases/my cells/export.xlsx").status_code == 404
+    assert _add(other, "my cells", job).status_code == 404
+    assert mine.get("/api/files").get_json()["files"] == []  # not a recording, no quota used
+
+    # deleted with the session
+    sid = next(p for p in tmp_path.iterdir() if (p / "databases").is_dir())
+    for p in [*sid.rglob("*"), sid]:
+        os.utime(p, (0, 0))
+    public_app.extensions["gigaseal_sessions"].prune_expired()
+    assert not sid.exists()
+    assert mine.get("/api/databases/my cells/atlas-map").status_code == 404
+
+
+def test_public_database_count_is_capped(public_app):
+    client = public_app.test_client()
+    codes = [client.post("/api/databases", json={"name": f"d{i}"}).status_code for i in range(6)]
+    assert codes == [201] * 5 + [400]
+
+
+@pytest.mark.parametrize("name", ["", "../x", "a/b", ".hidden", "x" * 61, "a.b"])
+def test_bad_database_names(lab_app, name, tmp_path):
+    assert lab_app.test_client().post("/api/databases", json={"name": name}).status_code == 400
+    assert not (tmp_path / "databases").exists()
+
+
+def test_database_download_upload_round_trip(lab_app, public_app):
+    lab, public = lab_app.test_client(), public_app.test_client()
+    lab.post("/api/databases", json={"name": "lab"})
+    _add(lab, "lab", _finished_job(lab_app, lab, ["0012.abf"]))
+    data = lab.get("/api/databases/lab/export.xlsx").data
+
+    def upload(name, content):
+        return public.post(f"/api/databases/{name}/upload", data={"file": (io.BytesIO(content), "x.xlsx")},
+                           content_type="multipart/form-data")
+
+    assert upload("copy", data).status_code == 201
+    assert upload("copy", data).status_code == 409
+    cell, = public.get("/api/databases/copy/atlas-map").get_json()["cells"]
+    assert cell["cell"] == "0012" and cell["map_status"] == "mapped"
+
+    assert upload("junk", b"not a workbook").status_code == 415
+    foreign = io.BytesIO()
+    pd.DataFrame({"a": [1]}).to_excel(foreign, index=False)
+    assert upload("foreign", foreign.getvalue()).status_code == 415
+    bomb = io.BytesIO()
+    with zipfile.ZipFile(bomb, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("xl/worksheets/sheet1.xml", b"0" * (41 * 1024 * 1024))
+    assert upload("bomb", bomb.getvalue()).status_code == 413
+    assert [d["name"] for d in public.get("/api/databases").get_json()["databases"]] == ["copy"]
+
+
+def test_simultaneous_adds_are_all_kept(lab_app):
+    client = lab_app.test_client()
+    client.post("/api/databases", json={"name": "lab"})
+    names = [f"c{i}.abf" for i in range(8)]
+    work = []
+    for n in names:
+        c = lab_app.test_client()
+        work.append((c, _finished_job(lab_app, c, [n])))
+    with ThreadPoolExecutor(8) as pool:
+        codes = list(pool.map(lambda w: _add(w[0], "lab", w[1]).status_code, work))
+    assert codes == [200] * 8
+    cells = client.get("/api/databases/lab/atlas-map").get_json()["cells"]
+    assert sorted(c["file"] for c in cells) == names
+
+
+def test_failed_save_keeps_the_old_database(lab_app, monkeypatch, tmp_path):
+    from gigaseal.database.tsDatabase import tsDatabase
+
+    client = lab_app.test_client()
+    client.post("/api/databases", json={"name": "lab"})
+    _add(client, "lab", _finished_job(lab_app, client, ["a.abf"]))
+    job = _finished_job(lab_app, client, ["b.abf"])
+
+    def disk_full(self, path, **_kw):
+        Path(path).write_bytes(b"half")
+        raise OSError("disk full")
+
+    with monkeypatch.context() as m:
+        m.setattr(tsDatabase, "save_xlsx", disk_full)
+        lab_app.config["PROPAGATE_EXCEPTIONS"] = False
+        assert _add(client, "lab", job).status_code == 500
+    assert [p.name for p in (tmp_path / "databases").iterdir()] == ["lab.xlsx"]
+    cells = client.get("/api/databases/lab/atlas-map").get_json()["cells"]
+    assert [c["cell"] for c in cells] == ["a"]
