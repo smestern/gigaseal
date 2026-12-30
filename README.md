@@ -19,6 +19,7 @@ A Python package for batch electrophysiology feature extraction, analysis, and v
 - **Machine Learning**: UMAP/t-SNE dimensionality reduction, clustering, and outlier detection
 - **Desktop GUI**: PySide6-based application for interactive analysis and visualization
 - **Web Visualization**: Flask-based dashboard for data exploration and sharing
+- **DANDI Atlas Map**: Place your cells among ~16,000 public DANDI recordings, and keep them in a database shared by the web app, the CLI and the desktop
 - **Multiple Export Formats**: CSV, Excel, and Prism-compatible outputs
 
 ## Installation
@@ -74,13 +75,30 @@ spike_finder
 
 ### Web App
 
-A browser version (upload ABF/NWB → presets or single modules → multi-sheet
+A browser version (upload ABF/NWB → choose what to extract → multi-sheet
 Excel / CSV export) lives in `gigaseal/webViz/analysis_web`. Run it with
 `docker build -t gigaseal-web . && docker run -p 8000:8000 gigaseal-web`, or
 deploy to Railway / Fly / Render — see [deploy/public/README.md](deploy/public/README.md).
 Besides uploads, it can import public icephys NWB files straight from the
 [DANDI Archive](https://dandiarchive.org): paste a file or dandiset link
 (e.g. `https://dandiarchive.org/dandiset/000020`) and pick files to analyse.
+
+The "DANDI atlas features (long square)" preset also places each recording on
+the DANDI atlas map, lists its nearest atlas cells, and can add it to a
+database (the "database" and "DANDI atlas" tabs). Databases are temporary on a public server and persistent on a lab
+server ([deploy/lab/README.md](deploy/lab/README.md)). The map does not correct
+for differences between labs; [patchOTDA](https://github.com/smestern/pypatchOTDA)
+does.
+
+### Databases and the atlas map from the command line
+
+```bash
+# Analyse a folder of ABF/NWB files into a database (.xlsx, .csv or .h5ad)
+gigaseal build-database FOLDER -o lab.xlsx
+
+# Place an existing long square results table on the atlas map
+gigaseal map-atlas results.csv -o mapped.csv
+```
 
 ## Supported File Formats
 
@@ -96,10 +114,10 @@ Key parameters for spike detection:
 | `dv_cutoff` | 7.0 | Minimum dV/dt to detect spike (mV/ms) |
 | `min_height` | 2.0 | Minimum spike height (mV) |
 | `min_peak` | -10.0 | Minimum voltage at spike peak (mV) |
-| `max_interval` | 0.005 | Max interval between peaks (s) |
+| `max_interval` | 0.005 | Max time from threshold to peak (s) |
 | `filter` | 0 (`spike` module: 10, `legacy_spike`: 9.999) | Low-pass cutoff for spike detection, **kHz** (0 = off), applied by ipfx to dV/dt; voltages are measured on the raw trace. Skipped unless the file is sampled faster than ~2.2× the cutoff |
 | `bessel_filter` | -1 (desktop GUI: 9999) | Older name for `filter`, in **Hz** (-1 = not set). If both are set the lower cutoff is used |
-| `thresh_frac` | 0.2 | Fraction of spike height for threshold |
+| `thresh_frac` | 0.2 | Threshold: where dV/dt reaches this fraction of the average maximum rise rate |
 
 ### Spike-detection low-pass
 
@@ -137,6 +155,7 @@ gigaseal/
 ├── dataset.py           # Data container classes
 ├── QC.py                # Quality control metrics
 ├── cli.py               # Command line interface
+├── database/            # Cell database (tsDatabase) and DANDI atlas map
 ├── gui/                 # PySide6 GUI application
 └── webViz/              # Flask web visualization
 ```

@@ -94,7 +94,7 @@ def test_config_save_json():
     try:
         config.save_to_json(temp_path)
         # Load back and verify
-        with open(temp_path, 'r') as f:
+        with open(temp_path, 'r', encoding='utf-8') as f:
             loaded = json.load(f)
         assert loaded['file_index'] == 'saved_test'
         assert loaded['table_vars'] == ['a', 'b', 'c']
@@ -112,7 +112,7 @@ def test_config_save_yaml():
     try:
         config.save_to_yaml(temp_path)
         # Load back and verify
-        with open(temp_path, 'r') as f:
+        with open(temp_path, 'r', encoding='utf-8') as f:
             loaded = yaml.safe_load(f)
         assert loaded['file_index'] == 'saved_yaml'
         assert loaded['para_vars'] == ['x', 'y', 'z']
@@ -196,7 +196,7 @@ def _build_static(tmp_path, monkeypatch, **style):
                           hidden_table=True, table_style='cards', plots_path='.', output_path=str(out), **style)
     with pytest.raises(SystemExit):
         viewer.main(str(csv), config=config, static=True)
-    first_line = (out / "assets" / "data.js").read_text().splitlines()[0]
+    first_line = (out / "assets" / "data.js").read_text(encoding="utf-8").splitlines()[0]
     return out, json.loads(first_line.removeprefix("var webviz_cfg = "))
 
 
@@ -205,16 +205,16 @@ def test_page_style_settings(tmp_path, monkeypatch):
     css = tmp_path / "mine.css"
     css.write_text("body { background-color: #e1e0d4; }")
     out, cfg = _build_static(tmp_path, monkeypatch, custom_css=str(css), umap_equal_axes=True)
-    sheets = [x['href'] for x in BeautifulSoup((out / "index.html").read_text(), 'html.parser').find_all('link', rel='stylesheet')]
+    sheets = [x['href'] for x in BeautifulSoup((out / "index.html").read_text(encoding="utf-8"), 'html.parser').find_all('link', rel='stylesheet')]
     assert sheets[-1] == 'assets/css/custom.css'
-    assert (out / "assets" / "css" / "custom.css").read_text() == css.read_text()
+    assert (out / "assets" / "css" / "custom.css").read_text(encoding="utf-8") == css.read_text(encoding="utf-8")
     assert cfg['umap_equal_axes'] is True
-    assert 'webviz_cfg.umap_equal_axes' in (out / "assets" / "template.js").read_text()
+    assert 'webviz_cfg.umap_equal_axes' in (out / "assets" / "template.js").read_text(encoding="utf-8")
 
 
 def test_page_style_defaults_off(tmp_path, monkeypatch):
     out, cfg = _build_static(tmp_path, monkeypatch)
-    assert 'custom.css' not in (out / "index.html").read_text()
+    assert 'custom.css' not in (out / "index.html").read_text(encoding="utf-8")
     assert cfg['umap_equal_axes'] is False
 
 

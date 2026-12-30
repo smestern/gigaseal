@@ -12,6 +12,7 @@ docs/
 notebooks/
 tests/
 deploy/
-# Only the demo ABFs are used at runtime.
+# Only the demo recordings (and where they come from) are used at runtime.
 data/*
 !data/demo_data_*.abf
+!data/A12_SA_A1_C01.nwb*

@@ -42,6 +42,9 @@ class WebConfig:
 
     profile: str = "lab"
 
+    # Preset the page lists first, preselects and marks as recommended (None = no recommendation).
+    recommended_preset: Optional[str] = None
+
     # Upload limits (None = unlimited; public profile clamps these).
     max_files_per_session: Optional[int] = None
     max_file_size_mb: Optional[int] = None
@@ -79,6 +82,10 @@ class WebConfig:
     dandi_api_url: str = "https://api.dandiarchive.org/api"
     dandi_max_concurrent: int = 2
 
+    # Folder of the shared, persistent cell databases (lab profile). None keeps
+    # each browser session's databases in its own temporary folder (public).
+    database_root: Optional[Path] = None
+
     # Number of reverse proxies in front of the app (Railway / Fly / Render
     # each add one). >0 makes Flask trust X-Forwarded-For / -Proto so rate
     # limiting keys on the real client IP.
@@ -110,6 +117,7 @@ def _public_defaults() -> WebConfig:
         job_memory_mb=1024,
         demo_dataset_path=repo_data if repo_data.is_dir() else None,
         trust_proxy=1,
+        recommended_preset="atlas_long_square",
     )
 
 
@@ -128,6 +136,7 @@ def _lab_defaults() -> WebConfig:
         rate_limit=None,
         max_concurrent_jobs=_env_int("GIGASEAL_MAX_CONCURRENT_JOBS", 4) or 4,
         demo_dataset_path=None,
+        database_root=Path(os.environ.get("GIGASEAL_DATABASE_DIR") or Path.home() / "gigaseal_databases"),
     )
 
 

@@ -13,6 +13,18 @@ from gigaseal.utils import arg_wrap
 from . import ephysDatabaseViewer, webVizConfig
 from http.server import HTTPServer, CGIHTTPRequestHandler
 
+# What to show for a database built here (build_database.recording_table columns)
+_BUILT_DATABASE_VIEW = dict(
+    # file_path is the folder here, as in the webVizConfig defaults: the dynamic page asks /api for it
+    file_index='filename', folder_path='foldername', file_path='foldername',
+    plots_path='.',  # neither page reads the per-file trace CSVs, so don't write them
+    primary_label='fine_cluster',
+    table_vars=['map_status', 'input_resistance', 'tau', 'v_baseline', 'rheobase_i'],
+    para_vars=['input_resistance', 'tau', 'v_baseline', 'sag_nearest_minus_100', 'rheobase_i'],
+    para_var_colors='rheobase_i',
+    umap_cols=['Umap X', 'Umap Y'], umap_labels=['fine_cluster', 'coarse_cluster', 'map_status'],
+    db_embed_title='DANDI atlas map')
+
 def run_web_viz(dir_path=None, database_file=None, config=None, backend='static'):
     if dir_path is None:
         dir_path = os.getcwd()
@@ -22,6 +34,8 @@ def run_web_viz(dir_path=None, database_file=None, config=None, backend='static'
         os.makedirs(output_dir, exist_ok=True)
         database_file = os.path.join(output_dir, 'database.csv')
         build_database.main([dir_path, '--outfile', database_file])
+        if config is None:
+            config = dict(_BUILT_DATABASE_VIEW)
 
     if config is None:
         config = webVizConfig.webVizConfig()
@@ -43,7 +57,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(
         description='Web app for visualizing electrophysiology data')
     parser.add_argument('--backend', type=str, default='static',
-                        help='Backend to use: "static" (recommended, for GitHub Pages) or "dynamic" (⚠️ experimental, requires server)')
+                        help='Backend to use: "static" (recommended, for GitHub Pages) or "dynamic" (experimental, requires server)')
     parser.add_argument('--config', type=str, default=None,
                         help='Path to configuration file (.json or .yaml). See webviz_config.yaml for example.')
     parser.add_argument('--production', action='store_true',
@@ -70,7 +84,7 @@ if __name__ == '__main__':
     # Handle production mode
     if args.production:
         if args.backend != 'dynamic':
-            print("⚠️ --production flag implies dynamic backend, switching to dynamic mode")
+            print("Note: --production flag implies dynamic backend, switching to dynamic mode")
             args.backend = 'dynamic'
         print("\n" + "="*60)
         print("PRODUCTION DEPLOYMENT MODE")

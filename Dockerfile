@@ -4,7 +4,7 @@
 # Public:  docker run -p 8000:8000 -e GIGASEAL_SECRET_KEY=$(openssl rand -hex 32) gigaseal-web
 # Lab:     docker run -p 8000:8000 -e GIGASEAL_WEB_PROFILE=lab \
 #              -e GIGASEAL_API_TOKEN=changeme \
-#              -v /data:/data:ro -e GIGASEAL_SERVER_PATH_ROOT=/data \
+#              -v gigaseal-databases:/var/lib/gigaseal/databases \
 #              gigaseal-web
 #
 # Railway / Fly / Render inject $PORT; it defaults to 8000 locally.
@@ -17,6 +17,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     MPLBACKEND=Agg \
     GIGASEAL_WEB_PROFILE=public \
     GIGASEAL_SESSION_DIR=/var/lib/gigaseal/sessions \
+    GIGASEAL_DATABASE_DIR=/var/lib/gigaseal/databases \
     GIGASEAL_DEMO_DIR=/app/data \
     PORT=8000 \
     WEB_THREADS=8
@@ -41,7 +42,7 @@ COPY data/ ./data/
 RUN pip install --upgrade pip \
  && pip install ".[server]"
 
-RUN mkdir -p /var/lib/gigaseal/sessions \
+RUN mkdir -p /var/lib/gigaseal/sessions /var/lib/gigaseal/databases \
  && useradd -m -u 1000 gigaseal \
  && chown -R gigaseal:gigaseal /var/lib/gigaseal
 

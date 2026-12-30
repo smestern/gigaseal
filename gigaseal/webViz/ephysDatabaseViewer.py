@@ -98,7 +98,7 @@ def main(database_file=None, config=None, static=False):
     fileList = files
 
     TEMPLATE = os.path.join(_LOCAL_PATH, "index.html")# if not static else os.path.join(_LOCAL_PATH, "template_static.html")
-    with open(TEMPLATE) as inf:
+    with open(TEMPLATE, encoding="utf-8") as inf:
         txt = inf.read()
         soup = bs4.BeautifulSoup(txt, 'html.parser')
 
@@ -335,7 +335,7 @@ def main(database_file=None, config=None, static=False):
     visible_cols = np.unique(visible_cols)
     visible_cols = np.setdiff1d(visible_cols, config.file_index)
     #remove cols that are marked as links
-    link_cols = [x for x in config.table_spec if 'links' in config.table_spec[x]]
+    link_cols = [x for x in (config.table_spec or {}) if 'links' in config.table_spec[x]]
     visible_cols = np.setdiff1d(visible_cols, link_cols)
     #remove file_index if its there
     if config.hidden_table is not None:
@@ -491,7 +491,7 @@ def main(database_file=None, config=None, static=False):
     if not os.path.exists(config.output_path):
         os.makedirs(config.output_path)
     
-    with open(os.path.join(config.output_path, "index.html"), "w") as outf:
+    with open(os.path.join(config.output_path, "index.html"), "w", encoding="utf-8") as outf:
         outf.write(str(soup))
 
     #copy the 'assets' folder
@@ -504,7 +504,7 @@ def main(database_file=None, config=None, static=False):
     template_js_path = os.path.join(_LOCAL_PATH, "assets", template_filename)
     
     # Load and modify the template
-    with open(template_js_path) as inf:
+    with open(template_js_path, encoding="utf-8") as inf:
         template_js = inf.read()
         # Add the onload script to the template file
         template_js = template_js.replace("/* onload */", umap_script + "\n \t" + paracoords_script)
@@ -515,13 +515,13 @@ def main(database_file=None, config=None, static=False):
         template_js = template_js.replace("/* table_links */", "var table_links = " + json.dumps(link_cols))
         #load the common functions
         common_js_path = os.path.join(_LOCAL_PATH, "assets", "template_common.js")
-        with open(common_js_path) as inf:
+        with open(common_js_path, encoding="utf-8") as inf:
             common_js = inf.read()
             template_js = template_js.replace("/* common functions */", common_js)
 
     # Save the modified template
     output_template_path = os.path.join(config.output_path, "assets", template_filename)
-    with open(output_template_path, "w") as outf:
+    with open(output_template_path, "w", encoding="utf-8") as outf:
         outf.write(template_js)
     #page settings read by the global formatters in index.html and by template.js
     webviz_cfg = {
@@ -538,7 +538,7 @@ def main(database_file=None, config=None, static=False):
     }
     json_cfg = "var webviz_cfg = " + json.dumps(webviz_cfg) + " \n"
     #this si instered into the assets/data.js file
-    with open(os.path.join(config.output_path, "assets/data.js"), "w") as outf:
+    with open(os.path.join(config.output_path, "assets/data.js"), "w", encoding="utf-8") as outf:
         outf.write(json_cfg + json_split_strs+ json_full + json_var)
     #save the final csv
     full_dataframe.to_csv(os.path.join(config.output_path, "data.csv"), index=False)     

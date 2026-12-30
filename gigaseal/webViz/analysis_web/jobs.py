@@ -25,11 +25,12 @@ from typing import Any, Dict, List, Optional
 import pandas as pd
 
 from .config import WebConfig
-from .results import build_module_sheets, combine_sheets
+from .results import KEY, build_module_sheets, combine_sheets
 
 logger = logging.getLogger(__name__)
 
 _MAX_WARNINGS = 50
+ATLAS_SHEET = "Atlas Map"
 _MAX_JOBS_PER_SESSION = 20
 
 
@@ -98,6 +99,7 @@ class Job:
             ],
             # a long square table to export for patchOTDA (/export/atlas.csv)
             "atlas_csv": self.status == "done" and self._has_atlas_table(),
+            "atlas_map": ATLAS_SHEET in self.sheets,
             # Primary-sheet shortcuts (kept for older clients).
             "columns": [str(c) for c in first.columns] if first is not None else [],
             "row_count": int(len(first)) if first is not None else 0,
@@ -205,6 +207,23 @@ class JobManager:
         if line not in job.warnings and len(job.warnings) < _MAX_WARNINGS:
             job.warnings.append(line)
 
+    def _add_atlas_map(self, job: Job, sheets) -> None:
+        """Add an "Atlas Map" sheet if the job has long square features. The features are the
+        result; a problem with the map is only a note."""
+        from gigaseal.database.atlas import find_atlas_table
+
+        table = find_atlas_table(sheets)
+        if table is None:
+            return
+        try:
+            from gigaseal.database.atlas_map import map_cells
+
+            keys = [c for c in (KEY, "protocol") if c in table.columns]
+            sheets[ATLAS_SHEET] = pd.concat([table[keys], map_cells(table)], axis=1)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("job %s: atlas map failed", job.job_id)
+            self._warn(job, "atlas map", f"{type(exc).__name__}: {exc}")
+
     def _run(self, job: Job) -> None:
         # Local imports keep test-time import light and avoid pulling
         # IPFX during app construction.
@@ -253,6 +272,7 @@ class JobManager:
             if not sheets:
                 detail = "; ".join(job.warnings[:3]) or "no rows produced"
                 raise RuntimeError(f"analysis produced no results ({detail})")
+            self._add_atlas_map(job, sheets)
             job.sheets = sheets
             job.progress = 1.0
             job.status = "done"

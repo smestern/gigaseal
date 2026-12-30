@@ -53,7 +53,7 @@ spike_finder = "gigaseal.bin.run_spike_finder:main"
 
 [tool.setuptools.package-data]
 "*" = ["*.pzfx", "*.ui", "*.html", "*.css", "*.js"]
-"gigaseal.database" = ["*.json"]
+"gigaseal.database" = ["*.json", "reference/*"]
 
 [project.optional-dependencies]
 # Desktop GUI application

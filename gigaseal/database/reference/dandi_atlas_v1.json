@@ -1,0 +1,100 @@
+{
+  "schema": "atlas_v1",
+  "built": "2026-12-26",
+  "n_cells": 15979,
+  "map_features": [
+    {
+      "name": "Input resistance (MΩ)",
+      "log10": true,
+      "center": 2.2358301752832523,
+      "scale": 0.32393510756939126
+    },
+    {
+      "name": "Membrane time constant (ms)",
+      "log10": true,
+      "center": 1.2195388866150438,
+      "scale": 0.3262137761605606
+    },
+    {
+      "name": "Resting membrane potential (mV)",
+      "log10": false,
+      "center": -66.54598927187584,
+      "scale": 9.854469579935014
+    },
+    {
+      "name": "Sag ratio",
+      "log10": false,
+      "center": 0.0881692715235813,
+      "scale": 0.1382032874532269
+    },
+    {
+      "name": "AP threshold (mV)",
+      "log10": false,
+      "center": -35.812501701002475,
+      "scale": 9.156250434898539
+    },
+    {
+      "name": "AP peak (mV)",
+      "log10": false,
+      "center": 35.78125169951818,
+      "scale": 19.68496113437257
+    },
+    {
+      "name": "AP upstroke (mV/ms)",
+      "log10": true,
+      "center": 2.3618349298216135,
+      "scale": 0.16393349150345404
+    },
+    {
+      "name": "AP width (ms)",
+      "log10": true,
+      "center": -0.08618614761628333,
+      "scale": 0.24103206598872567
+    },
+    {
+      "name": "AP fast trough (mV)",
+      "log10": false,
+      "center": -49.71874877810478,
+      "scale": 10.443605131285928
+    },
+    {
+      "name": "Latency (ms)",
+      "log10": false,
+      "center": 119.38,
+      "scale": 152.62999999999997
+    }
+  ],
+  "clip": 5,
+  "traces": {
+    "base_url": "https://smestern.com/intraDANDI_explorer/data/traces/",
+    "overrides": {
+      "000117": "https://smestern.github.io/dandi_explorer_traces/",
+      "001359": "https://smestern.github.io/dandi_explorer_traces/",
+      "001454": "https://smestern.github.io/dandi_explorer_traces/",
+      "001455": "https://smestern.github.io/dandi_explorer_traces/",
+      "001464": "https://smestern.github.io/dandi_explorer_traces/",
+      "001465": "https://smestern.github.io/dandi_explorer_traces/",
+      "001538": "https://smestern.github.io/dandi_explorer_traces/",
+      "001544": "https://smestern.github.io/dandi_explorer_traces/",
+      "001545": "https://smestern.github.io/dandi_explorer_traces/",
+      "001625": "https://smestern.github.io/dandi_explorer_traces/",
+      "001626": "https://smestern.github.io/dandi_explorer_traces/",
+      "001746": "https://smestern.github.io/dandi_explorer_traces/",
+      "001748": "https://smestern.github.io/dandi_explorer_traces/",
+      "001753": "https://smestern.github.io/dandi_explorer_traces/",
+      "001776": "https://smestern.github.io/dandi_explorer_traces/",
+      "001855": "https://smestern.github.io/dandi_explorer_traces/",
+      "001856": "https://smestern.github.io/dandi_explorer_traces/",
+      "001858": "https://smestern.github.io/dandi_explorer_traces/",
+      "001893": "https://smestern.github.io/dandi_explorer_traces/",
+      "001938": "https://smestern.github.io/dandi_explorer_traces/",
+      "002018": "https://smestern.github.io/dandi_explorer_traces/",
+      "002029": "https://smestern.github.io/dandi_explorer_traces/",
+      "002093": "https://smestern.github.io/dandi_explorer_traces/"
+    },
+    "images": {
+      "Trace": ".svg",
+      "FI curve": "_FI.svg"
+    }
+  }
+}

@@ -82,7 +82,7 @@ class webVizConfig():
         _, ext = os.path.splitext(filepath)
         ext = ext.lower()
         
-        with open(filepath, 'r') as f:
+        with open(filepath, 'r', encoding='utf-8') as f:
             if ext in ['.yaml', '.yml']:
                 config_data = yaml.safe_load(f)
             elif ext == '.json':
@@ -105,7 +105,7 @@ class webVizConfig():
             filepath: Path to output .json file
         """
         config_dict = {k: v for k, v in self.__dict__.items() if not k.startswith('_')}
-        with open(filepath, 'w') as f:
+        with open(filepath, 'w', encoding='utf-8') as f:
             json.dump(config_dict, f, indent=2)
     
     def save_to_yaml(self, filepath):
@@ -115,7 +115,7 @@ class webVizConfig():
             filepath: Path to output .yaml file
         """
         config_dict = {k: v for k, v in self.__dict__.items() if not k.startswith('_')}
-        with open(filepath, 'w') as f:
+        with open(filepath, 'w', encoding='utf-8') as f:
             yaml.safe_dump(config_dict, f, default_flow_style=False, sort_keys=False)
 
     

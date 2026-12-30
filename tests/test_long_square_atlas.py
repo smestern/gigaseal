@@ -54,7 +54,7 @@ PATCHOTDA_DANDI_COLUMNS = [
 DANDI_MAP_FEATURES = [
     "input_resistance", "tau", "v_baseline", "sag_nearest_minus_100", "ap_1_threshold_v_0_long_square",
     "ap_1_peak_v_0_long_square", "ap_1_upstroke_0_long_square", "ap_1_width_0_long_square",
-    "ap_1_fast_trough_v_0_long_square", "fi_linear_fit_slope", "latency_0_long_square",
+    "ap_1_fast_trough_v_0_long_square", "latency_0_long_square",
 ]
 
 

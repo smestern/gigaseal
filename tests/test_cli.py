@@ -37,6 +37,13 @@ class TestCLIBasics:
         r = _run_cli()
         assert "command" in r.stdout.lower()
 
+    @pytest.mark.parametrize("command", ["membrane_fit", "web-viz"])
+    def test_help_on_a_windows_code_page(self, command):
+        """Descriptions may hold characters that a cp1252 pipe can't show."""
+        r = subprocess.run([sys.executable, "-m", "gigaseal.cli", command, "--help"], cwd=REPO_ROOT,
+                           capture_output=True, env={**os.environ, "PYTHONIOENCODING": "cp1252"})
+        assert r.returncode == 0, r.stderr.decode("cp1252")
+
     def test_list_text(self):
         r = _run_cli("list")
         assert "spike" in r.stdout

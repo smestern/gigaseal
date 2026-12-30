@@ -1,6 +1,9 @@
 // gigaseal analysis web — frontend controller.
 // Plain ES module; no build step.
 
+import { initAtlas, renderMap, showJob } from "./atlas.js";
+import { initDatabase, offerJob } from "./database.js";
+
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -23,16 +26,13 @@ async function api(path, opts = {}) {
   return body;
 }
 
-const CUSTOM = "__custom__";
-
 const state = {
   config: {},
   files: [],
   quota: null,
   modules: {},
   presets: [],
-  mode: null,          // preset id or CUSTOM
-  module: null,        // selected module (custom mode)
+  preset: null,        // the selected one
   currentFile: null,
   currentProtocol: null, // set when the file holds several protocols
   currentTrace: null,
@@ -46,10 +46,28 @@ const state = {
 };
 
 // ---------------------------------------------------------------- init
+// The open tab is in the address (/#database, /#atlas), so links to it and the back button work
+function showView() {
+  const open = { "#database": "database-view", "#atlas": "atlas-view" }[location.hash] ?? "analysis-view";
+  document.querySelectorAll("[data-view]").forEach((tab) => {
+    const on = tab.dataset.view === open;
+    $(`#${tab.dataset.view}`).hidden = !on;
+    if (on) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
+  });
+  // Plots drawn or resized while their tab was closed have the wrong size
+  if (open === "atlas-view") renderMap();
+  window.dispatchEvent(new Event("resize"));
+}
+
 async function init() {
+  window.addEventListener("hashchange", showView);
+  showView();
   state.config = await api("/api/config");
   await refreshFiles();
   await loadAnalyses();
+  initAtlas({ api, esc });
+  await initDatabase({ api, esc, download });
 }
 
 // ---------------------------------------------------------------- files
@@ -515,7 +533,7 @@ async function loadSpikeOverlay() {
   const sheet = (job.sheets || []).find((s) =>
     s.columns.includes("peak_t") && s.columns.includes("peak_v") &&
     s.columns.includes("sweep_number"));
-  if (!sheet) return;
+  if (!sheet) return renderPlot(); // no spikes in this run: take the previous run's markers off
   // Sweep numbers restart within each protocol, so match it too.
   const protocol = trace.protocol;
   try {
@@ -549,66 +567,29 @@ async function loadAnalyses() {
     api("/api/modules"), api("/api/presets"),
   ]);
 
-  const psel = $("#preset-select");
-  psel.innerHTML = "";
-  for (const p of state.presets) {
-    const opt = document.createElement("option");
-    opt.value = p.id;
-    opt.textContent = p.label;
-    psel.appendChild(opt);
-  }
-  const custom = document.createElement("option");
-  custom.value = CUSTOM;
-  custom.textContent = "Custom: single module + parameters…";
-  psel.appendChild(custom);
-  psel.addEventListener("change", () => selectMode(psel.value));
+  state.presets = state.presets.filter((p) => !p.api_only);
 
-  const msel = $("#module-select");
-  msel.innerHTML = "";
-  for (const name of Object.keys(state.modules).sort()) {
-    const opt = document.createElement("option");
-    opt.value = name;
-    opt.textContent = state.modules[name].display_name || name;
-    msel.appendChild(opt);
+  const list = $("#preset-list");
+  list.innerHTML = state.presets.map((p) => `<label class="preset" title="${esc(p.description)}">
+    <input type="radio" name="preset" value="${esc(p.id)}" />
+    <span><strong>${esc(p.label)}</strong>${p.recommended ? ' <span class="badge">recommended</span>' : ""}<span class="muted">${esc(p.summary || "")}</span></span></label>`).join("");
+  list.addEventListener("change", (e) => selectPreset(e.target.value));
+  if (state.presets.length) {
+    list.querySelector("input").checked = true;
+    selectPreset(state.presets[0].id);
   }
-  msel.addEventListener("change", () => selectModule(msel.value));
-  if (msel.options.length) selectModule(msel.value);
-
-  selectMode(psel.value);
 }
 
-function selectMode(id) {
-  state.mode = id;
-  const preset = state.presets.find((p) => p.id === id);
-  $("#custom-block").hidden = id !== CUSTOM;
-  if (preset) {
-    const mods = preset.modules
-      .map((m) => state.modules[m]?.display_name || m).join(" + ");
-    $("#preset-doc").innerHTML =
-      `${esc(preset.description)}<br><span class="dim">runs: ${esc(mods)}</span>`;
-  } else {
-    $("#preset-doc").textContent =
-      "Run one analysis module with your own parameters.";
-  }
+function selectPreset(id) {
+  state.preset = state.presets.find((p) => p.id === id);
   renderParamForm();
   updateRunButtons();
 }
 
-function selectModule(name) {
-  state.module = state.modules[name];
-  $("#module-doc").textContent = state.module?.doc || "";
-  if (state.mode === CUSTOM) renderParamForm();
-  updateRunButtons();
-}
+// Modules the selected preset runs.
+const activeModules = () => (state.preset?.modules || []).filter((m) => state.modules[m]);
 
-// Modules whose parameters apply to the current mode.
-function activeModules() {
-  if (state.mode === CUSTOM) return state.module ? [state.module.name] : [];
-  const preset = state.presets.find((p) => p.id === state.mode);
-  return (preset?.modules || []).filter((m) => state.modules[m]);
-}
-
-// Edited values survive switching presets / modules: {module: {param: value}}.
+// Edited values survive switching presets: {module: {param: value}}.
 state.paramValues = {};
 
 function paramValue(mod, p) {
@@ -616,21 +597,33 @@ function paramValue(mod, p) {
   return v === undefined ? p.value : v;
 }
 
+const pageParams = (mod) => (state.modules[mod].parameters || []).filter((p) => !p.hidden);
+const changedParams = (mod) =>
+  pageParams(mod).filter((p) => paramValue(mod, p) !== p.value).length;
+
+// Shown while the settings are closed, so that an edit is not forgotten
+function renderSettingsState() {
+  const n = activeModules().reduce((sum, mod) => sum + changedParams(mod), 0);
+  $("#settings-state").textContent = n ? `${n} changed` : "defaults";
+  $("#settings").classList.toggle("changed", n > 0);
+  $("#reset-params").hidden = !n;
+}
+
 function renderParamForm() {
   const form = $("#param-form");
   form.innerHTML = "";
   const mods = activeModules();
-  const grouped = mods.length > 1;
+  const grouped = mods.filter((m) => pageParams(m).length).length > 1;
   for (const mod of mods) {
-    const params = state.modules[mod].parameters || [];
+    const params = pageParams(mod);
+    if (!params.length) continue;
     let container = form;
     if (grouped) {
       const det = document.createElement("details");
       det.className = "param-group";
-      det.open = mods.length <= 2;
       const sum = document.createElement("summary");
       sum.textContent = state.modules[mod].display_name || mod;
-      const changed = params.filter((p) => paramValue(mod, p) !== p.value).length;
+      const changed = changedParams(mod);
       if (changed) {
         const badge = document.createElement("span");
         badge.className = "dim";
@@ -641,41 +634,63 @@ function renderParamForm() {
       form.appendChild(det);
       container = det;
     }
-    if (!params.length) {
-      const none = document.createElement("p");
-      none.className = "muted";
-      none.textContent = "no parameters";
-      container.appendChild(none);
+    if (state.modules[mod].note) {
+      const note = document.createElement("p");
+      note.className = "muted param-note";
+      note.textContent = state.modules[mod].note;
+      container.appendChild(note);
     }
-    for (const p of params) {
-      const label = document.createElement("label");
-      label.textContent = p.name.replace(/_/g, " ");
-      const input = document.createElement("input");
-      input.name = p.name;
-      input.dataset.module = mod;
-      input.dataset.type = p.type;
-      const v = paramValue(mod, p);
-      if (p.type === "bool") {
-        input.type = "checkbox";
-        input.checked = Boolean(v);
-      } else if (p.type === "int" || p.type === "float") {
-        input.type = "number";
-        input.step = p.type === "float" ? "any" : "1";
-        if (v != null) input.value = v;
-      } else {
-        input.type = "text";
-        if (v != null) input.value = v;
-      }
-      input.classList.toggle("changed", v !== p.value);
-      input.addEventListener("change", () => {
-        const nv = readInput(input);
-        (state.paramValues[mod] ??= {})[p.name] = nv == null ? p.value : nv;
-        input.classList.toggle("changed", state.paramValues[mod][p.name] !== p.value);
-      });
-      label.appendChild(input);
-      container.appendChild(label);
-    }
+    for (const p of params) container.appendChild(paramField(mod, p));
   }
+  renderSettingsState();
+}
+
+// One setting: label with unit, a "?" that opens the explanation, and the field
+function paramField(mod, p) {
+  const id = `param-${mod}-${p.name}`;
+  const v = paramValue(mod, p);
+  const div = document.createElement("div");
+  div.className = `param${p.type === "bool" ? " check" : ""}`;
+  div.innerHTML = `<div class="param-head">
+      <label for="${id}">${esc(p.label)}${p.unit ? ` <span class="unit">(${esc(p.unit)})</span>` : ""}</label>
+      ${p.help ? `<button type="button" class="help-btn" title="${esc(p.help)}" aria-label="explain ${esc(p.label)}"
+        aria-expanded="false" aria-controls="${id}-help">?</button>` : ""}
+    </div>
+    ${p.help ? `<p id="${id}-help" class="param-help" hidden>${esc(p.help)}</p>` : ""}`;
+
+  const input = document.createElement(p.choices ? "select" : "input");
+  input.id = id;
+  input.name = p.name;
+  input.dataset.module = mod;
+  input.dataset.type = p.type;
+  if (p.choices) {
+    input.innerHTML = p.choices.map((c) => `<option value="${esc(c.value)}">${esc(c.label)}</option>`).join("");
+    input.value = v;
+  } else if (p.type === "bool") {
+    input.type = "checkbox";
+    input.checked = Boolean(v);
+  } else {
+    input.type = p.type === "int" || p.type === "float" ? "number" : "text";
+    if (input.type === "number") input.step = p.type === "float" ? "any" : "1";
+    if (v != null) input.value = v;
+  }
+  input.classList.toggle("changed", v !== p.value);
+  input.addEventListener("change", () => {
+    const nv = readInput(input);
+    (state.paramValues[mod] ??= {})[p.name] = nv == null ? p.value : nv;
+    input.classList.toggle("changed", state.paramValues[mod][p.name] !== p.value);
+    renderSettingsState();
+  });
+  if (p.type === "bool") div.querySelector(".param-head").prepend(input);
+  else div.querySelector(".param-head").after(input);
+
+  const help = div.querySelector(".help-btn");
+  help?.addEventListener("click", () => {
+    const text = div.querySelector(".param-help");
+    text.hidden = !text.hidden;
+    help.setAttribute("aria-expanded", String(!text.hidden));
+  });
+  return div;
 }
 
 function readInput(input) {
@@ -691,7 +706,7 @@ function readInput(input) {
 // {module: {param: value}} for the modules of the current mode.
 function collectParams() {
   const out = {};
-  for (const input of $("#param-form").querySelectorAll("input")) {
+  for (const input of $("#param-form").querySelectorAll("input, select")) {
     const v = readInput(input);
     if (v == null) continue;
     (out[input.dataset.module] ??= {})[input.name] = v;
@@ -699,20 +714,21 @@ function collectParams() {
   return out;
 }
 
+// They open below the choices, which can be outside the visible part of the panel
+$("#settings").addEventListener("toggle", (e) => {
+  if (e.target.open) e.target.scrollIntoView({ block: "start" });
+});
+
 $("#reset-params")?.addEventListener("click", () => {
   for (const mod of activeModules()) delete state.paramValues[mod];
   renderParamForm();
 });
 
 // ---------------------------------------------------------------- jobs
-function analysisReady() {
-  return state.mode === CUSTOM ? Boolean(state.module) : Boolean(state.mode);
-}
-
 function updateRunButtons() {
   const busy = Boolean(state.jobPoll);
-  $("#run-batch-btn").disabled = busy || !state.files.length || !analysisReady();
-  $("#run-current-btn").disabled = busy || !state.currentFile || !analysisReady();
+  $("#run-batch-btn").disabled = busy || !state.files.length || !state.preset;
+  $("#run-current-btn").disabled = busy || !state.currentFile || !state.preset;
 }
 
 $("#run-current-btn")?.addEventListener("click", () => {
@@ -725,9 +741,7 @@ $("#run-batch-btn")?.addEventListener("click", () => {
 
 async function submitJob(files, protocol = null) {
   const params = collectParams();
-  const payload = state.mode === CUSTOM
-    ? { module: state.module.name, params: params[state.module.name] || {}, files }
-    : { preset: state.mode, params, files };
+  const payload = { preset: state.preset.id, params, files };
   if (protocol) payload.protocol = protocol;
   setJobStatus("queued…", "");
   try {
@@ -829,6 +843,8 @@ function renderResults(job) {
     atlas.hidden = !job.atlas_csv;
     atlas.disabled = !job.atlas_csv;
   }
+  showJob(job);
+  offerJob(job);
   if ((job.sheets || []).length) showSheet(job.sheets[0].name);
 }
 

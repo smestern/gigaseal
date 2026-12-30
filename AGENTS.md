@@ -57,7 +57,9 @@ ABF/NWB file → loadFile → cellData → {legacy featureExtractor | analysis.A
 |---|---|---|
 | GUI spike analysis | [gui/spikeFinder.py](gigaseal/gui/spikeFinder.py) | `cellData` → `featureExtractor.analyze_sweepset` → DataFrame → Qt widgets. Currently uses backward-compat shims; full migration to `analysis.run_batch` is pending (see [ANALYSIS_REFACTOR.md](ANALYSIS_REFACTOR.md) "Proposed GUI Updates"). |
 | Batch CLI | [bin/run_spike_finder_cli.py](gigaseal/bin/run_spike_finder_cli.py) | tkinter prompts → `featureExtractor.batch_feature_extract` → `save_data_frames`. |
-| Database build | [database/build_database.py](gigaseal/database/build_database.py) | Folder of ABF/NWB → IPFX feature collection → CSV/JSON for web viz. |
+| Database build | [database/build_database.py](gigaseal/database/build_database.py) (`gigaseal build-database`) | Folder of ABF/NWB → `run_batch(LongSquareAnalysis)` → `tsDatabase` → atlas map → `.xlsx` / `.csv` / `.h5ad`; the CSV feeds web viz. |
+| Atlas map | [database/atlas_map.py](gigaseal/database/atlas_map.py) (`gigaseal map-atlas`) | Long square table → nearest cells in `database/reference/dandi_atlas_v1.*` → map position and clusters. No ipfx or Flask import. The reference is written by `scripts/export_gigaseal_reference.py` in the patchOTDA repo; don't edit it by hand. |
+| Web databases | [webViz/analysis_web/databases.py](gigaseal/webViz/analysis_web/databases.py) | Job results → `tsDatabase` `.xlsx`, per session (public) or shared on a volume (lab). Locks live in the process, so run one gunicorn worker. |
 | Web visualization | [webViz/run_web_viz.py](gigaseal/webViz/run_web_viz.py) | Auto-calls `build_database` if no DB given → `ephysDatabaseViewer.main` (static or dynamic Flask). |
 | New custom analysis | subclass `AnalysisBase` → `register()` → `run_batch(module, folder)` → `save_results`. Reference: [analysis/example.py](gigaseal/analysis/example.py). |
 

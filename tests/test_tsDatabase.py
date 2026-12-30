@@ -550,3 +550,97 @@ class TestFeatureImport:
         out = db.save_h5ad(path)
         assert os.path.isfile(out)
 
+
+
+# ======================================================================
+# Feature store: replacing, long square features, atlas map
+# ======================================================================
+
+def _long_square(names, tau=0.02, **extra):
+    """A LongSquareAnalysis-like table with the ten map features (raw ipfx units)."""
+    n = len(names)
+    return pd.DataFrame({
+        "file": names, "protocol": ["IC1"] * n, "feature_schema": ["atlas_v1"] * n,
+        "input_resistance": [150.0] * n, "tau": [tau] * n, "v_baseline": [-68.0] * n,
+        "sag_nearest_minus_100": [0.1] * n, "ap_1_threshold_v_0_long_square": [-38.0] * n,
+        "ap_1_peak_v_0_long_square": [35.0] * n, "ap_1_upstroke_0_long_square": [250.0] * n,
+        "ap_1_width_0_long_square": [0.0008] * n, "ap_1_fast_trough_v_0_long_square": [-50.0] * n,
+        "latency_0_long_square": [0.05] * n, "ap_1_width_3_long_square": [0.0009] * n,
+        "ap_1_width_0_long_squareish": [1.0] * n, **extra,
+    })
+
+
+class TestAddFeatures:
+    def test_adding_again_replaces(self):
+        db = tsDatabase()
+        first = db.add_long_square(_long_square(["/a/c1.abf", "/a/c2.abf"]))
+        again = db.add_long_square(_long_square(["/a/c1.abf"], tau=0.03))
+        assert (first["matched"], first["replaced"], again["replaced"]) == (2, 0, 1)
+        table = db.long_square_table().set_index("cell")
+        assert len(table) == 2
+        assert table.loc["c1", "tau"] == 0.03 and table.loc["c2", "tau"] == 0.02
+
+    def test_replacing_keeps_other_prefixes_and_repeated_rows(self):
+        db = tsDatabase()
+        db.add_long_square(_long_square(["/a/c1.abf"]))
+        spikes = pd.DataFrame({"filename": ["c1.abf"] * 3, "sweep": [0, 1, 2]})
+        for _ in range(2):  # one row per sweep: all three stay, and are not doubled
+            db.add_features(spikes, prefix="spike_")
+        assert len(db.features) == 4
+        assert len(db.long_square_table()) == 1
+
+    def test_same_name_in_two_folders_is_two_cells(self):
+        db = tsDatabase()
+        db.add_long_square(_long_square(["/a/c1.abf", "/b/c1.abf"]))
+        assert db.cell_names() == ["c1", "c1_2"]
+        assert db.add_long_square(_long_square(["/b/c1.abf"]))["replaced"] == 1
+        assert db.cell_count() == 2
+
+    def test_uses_the_cell_a_file_is_assigned_to(self):
+        db = tsDatabase()
+        db.add_cell("Cell_001")
+        db.assign_file("Cell_001", "IC1", "/data/rec7.abf", condition="control")
+        db.add_long_square(_long_square(["rec7.abf"]))
+        assert db.cell_names() == ["Cell_001"]
+        assert db.features[["cell", "protocol", "condition"]].iloc[0].tolist() == ["Cell_001", "IC1", "control"]
+
+    def test_leaves_out_columns_above_rheobase(self):
+        db = tsDatabase()
+        db.add_long_square(_long_square(["c1.abf"]))
+        assert "long_square.ap_1_width_0_long_square" in db.features.columns
+        assert "long_square.ap_1_width_3_long_square" not in db.features.columns
+
+    def test_remove_and_rename_carry_the_features(self):
+        db = tsDatabase()
+        db.add_long_square(_long_square(["c1.abf", "c2.abf"]))
+        db.rename_cell("c1", "PV_1")
+        db.remove_cell("c2")
+        assert db.features["cell"].tolist() == ["PV_1"]
+
+
+class TestAtlasMap:
+    def test_map_is_stored_and_survives_excel(self, tmp_path):
+        db = tsDatabase()
+        db.add_long_square(_long_square(["0012.abf", "0013.abf"]))
+        db.add_features(pd.DataFrame({"filename": ["0012.abf"], "count": [4]}), prefix="spike_")
+        mapped = db.map_to_atlas()
+        assert len(mapped) == 2 and (mapped["map_status"] == "mapped").all()
+        db.map_to_atlas()  # again: no duplicate columns
+        assert db.features.columns.is_unique
+        assert db.features["atlas.map_x"].notna().tolist() == [True, True, False]
+
+        db.features.loc[0, "atlas.fine_cluster"] = "1.10"
+        db2 = tsDatabase()
+        db2.load_xlsx(db.save_xlsx(str(tmp_path / "db")))
+        # ids and labels that look like numbers stay as they were
+        assert db2.cell_names() == ["0012", "0013"]
+        assert db2.features["cell"].tolist() == ["0012", "0013", "0012"]
+        assert db2.features["atlas.fine_cluster"][0] == "1.10"
+        assert db2.get_features(merge=True).loc["0012", "atlas.map_x"] == pytest.approx(mapped["map_x"].iloc[0])
+        assert db2.add_long_square(_long_square(["0012.abf"]))["replaced"] == 1
+
+    def test_empty_database(self):
+        db = tsDatabase()
+        assert len(db.map_to_atlas()) == 0
+        db.add_features(pd.DataFrame({"filename": ["a.abf"], "count": [4]}), prefix="spike_", create_missing=True)
+        assert len(db.map_to_atlas()) == 0 and len(db.features) == 1
