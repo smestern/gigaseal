@@ -32,6 +32,7 @@ from .dandi import DandiClient, DandiError
 from .databases import DatabaseStore, ExistingRecordings
 from .jobs import Job, JobManager, JobRejected
 from .json_provider import SafeJSONProvider
+from .param_help import MODULE_NOTES, describe
 from .presets import get_preset, list_presets
 from .session import QuotaError, SessionStore
 from .traces import load_trace_payload, recording_protocols
@@ -245,6 +246,7 @@ def _list_modules() -> Dict[str, Dict[str, Any]]:
                     "type": _type_name(ptype),
                     "default": _jsonable(info.get("default")),
                     "value": _jsonable(info.get("value")),
+                    **describe(name, pname),
                 }
             )
         out[name] = {
@@ -252,6 +254,7 @@ def _list_modules() -> Dict[str, Dict[str, Any]]:
             "display_name": getattr(module, "display_name", "") or name,
             "sweep_mode": getattr(module, "sweep_mode", "per_sweep"),
             "doc": (module.__class__.__doc__ or "").strip().split("\n\n")[0],
+            "note": MODULE_NOTES.get(name, ""),
             "parameters": params,
         }
     return out
@@ -357,7 +360,7 @@ def _register_routes(
 
     @app.get("/api/presets")
     def api_presets():
-        return jsonify(list_presets())
+        return jsonify(list_presets(recommended=cfg.recommended_preset))
 
     # ------------------------------------------------------------------
     # Files

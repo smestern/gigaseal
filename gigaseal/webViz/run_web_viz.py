@@ -57,7 +57,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(
         description='Web app for visualizing electrophysiology data')
     parser.add_argument('--backend', type=str, default='static',
-                        help='Backend to use: "static" (recommended, for GitHub Pages) or "dynamic" (⚠️ experimental, requires server)')
+                        help='Backend to use: "static" (recommended, for GitHub Pages) or "dynamic" (experimental, requires server)')
     parser.add_argument('--config', type=str, default=None,
                         help='Path to configuration file (.json or .yaml). See webviz_config.yaml for example.')
     parser.add_argument('--production', action='store_true',
@@ -84,7 +84,7 @@ if __name__ == '__main__':
     # Handle production mode
     if args.production:
         if args.backend != 'dynamic':
-            print("⚠️ --production flag implies dynamic backend, switching to dynamic mode")
+            print("Note: --production flag implies dynamic backend, switching to dynamic mode")
             args.backend = 'dynamic'
         print("\n" + "="*60)
         print("PRODUCTION DEPLOYMENT MODE")

@@ -229,9 +229,13 @@ class SessionStore:
             if child.is_file() and child.suffix.lower() in _ALLOWED_SUFFIXES:
                 with open(child, "rb") as fh:
                     try:
-                        added.append(self.add_upload(sid, child.name, fh))
+                        entry = self.add_upload(sid, child.name, fh)
                     except QuotaError:
                         break
+                entry.source = _read_source(child)
+                if entry.source:
+                    self.write_source(sid, entry.name, entry.source)
+                added.append(entry)
         return added
 
     # ------------------------------------------------------------------

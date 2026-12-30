@@ -1,0 +1,12 @@
+{
+  "origin": "dandi",
+  "asset_id": "e5c5e0e5-26ec-484a-9169-1718398443e9",
+  "path": "sub-A12W/sub-A12W_ses-20210804T130936_icephys.nwb",
+  "dandiset_id": "001776",
+  "version": "0.261007.1914",
+  "url": "https://dandiarchive.org/dandiset/001776/0.261007.1914",
+  "license": [
+    "spdx:CC-BY-4.0"
+  ],
+  "citation": "Feyerabend, Michael; Pommer, Stefan; Mestern, Samuel (2026) Intracellular Recordings for \"Single neuron diversity supports area functional specialization along the visual cortical pathways\" (Version 0.261007.1914) [Data set]. DANDI Archive. https://doi.org/10.48324/dandi.001776/0.261007.1914"
+}

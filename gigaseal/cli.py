@@ -644,9 +644,9 @@ def _cmd_convert_config(args: argparse.Namespace) -> int:
             print("Cancelled.")
             return 0
 
-    with open(src, "r") as f:
+    with open(src, "r", encoding="utf-8") as f:
         data = json.load(f)
-    with open(dest, "w") as f:
+    with open(dest, "w", encoding="utf-8") as f:
         f.write("# gigaseal WebViz Configuration\n")
         f.write(f"# Converted from {os.path.basename(src)}\n\n")
         yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False)
@@ -673,7 +673,7 @@ def _collect_parameter_overrides(
 
     if getattr(args, "config", None):
         try:
-            with open(args.config, "r") as f:
+            with open(args.config, "r", encoding="utf-8") as f:
                 cfg = json.load(f)
         except (OSError, json.JSONDecodeError) as exc:
             print(f"warning: ignoring --config {args.config}: {exc}",
@@ -734,6 +734,10 @@ def _jsonable(value: Any) -> Any:
 # ======================================================================
 
 def main(argv: Optional[List[str]] = None) -> int:
+    # Windows pipes use a code page such as cp1252: print "?" for what it lacks, don't crash
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     parser = _build_parser()
     args = parser.parse_args(argv)
 

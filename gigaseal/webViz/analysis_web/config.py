@@ -42,6 +42,9 @@ class WebConfig:
 
     profile: str = "lab"
 
+    # Preset the page lists first, preselects and marks as recommended (None = no recommendation).
+    recommended_preset: Optional[str] = None
+
     # Upload limits (None = unlimited; public profile clamps these).
     max_files_per_session: Optional[int] = None
     max_file_size_mb: Optional[int] = None
@@ -114,6 +117,7 @@ def _public_defaults() -> WebConfig:
         job_memory_mb=1024,
         demo_dataset_path=repo_data if repo_data.is_dir() else None,
         trust_proxy=1,
+        recommended_preset="atlas_long_square",
     )
 
 

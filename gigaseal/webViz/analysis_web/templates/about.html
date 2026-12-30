@@ -20,8 +20,8 @@
     <p>
       gigaseal is a batch electrophysiology feature-extraction toolkit for
       <code>.abf</code> and <code>.nwb</code> recordings. This page is a
-      browser-based equivalent of the desktop GUI: pick a file, choose an
-      analysis module, edit parameters, run, view results, export CSV / Excel.
+      browser-based equivalent of the desktop GUI: pick a file, choose
+      what to extract, run, view results, export CSV / Excel.
     </p>
 
     <h2>two deployment profiles, one codebase</h2>
@@ -71,8 +71,8 @@
     <h2 id="atlas">the DANDI atlas map</h2>
     <p>
       The map is a stored 2D layout (UMAP) of about 16,000 public intracellular
-      recordings. Run <em>DANDI atlas features (long square)</em> and each of your
-      recordings is compared with them on ten features: input resistance,
+      recordings. Run <em>DANDI atlas features (long square)</em>, then open the
+      <a href="/#atlas">DANDI atlas</a> tab: each of your recordings is compared with them on ten features: input resistance,
       membrane time constant, resting potential, sag, latency, and the threshold,
       peak, upstroke, width and trough of the first spike at rheobase.
     </p>
@@ -117,20 +117,19 @@ docker run -p 8000:8000 \
 
     <h2>pulling features</h2>
     <ul>
-      <li><strong>Presets</strong> (“what to extract”) run one or more analyses.
-        Each analysis's parameters are listed under <em>parameters</em>;
-        edited fields are highlighted and <em>reset</em> restores the defaults.
-        Multi-analysis presets add a
+      <li>Pick what you want under <strong>analysis</strong> and run it. The
+        defaults suit most recordings; open <em>settings</em> to change them.
+        Edited fields are highlighted and <em>back to defaults</em> undoes them.
+        Choices that run several analyses add a
         <em>Cell Summary</em> sheet: one row per file, columns prefixed by
         analysis (e.g. <code>spike.threshold_v</code>).</li>
       <li><strong>Protocols</strong>: an NWB file can hold several protocols
         (e.g. Long Pulse / Short Pulse). Each one is listed under the file and
-        is its own recording: click it to plot it, and “run current recording”
+        is its own recording: click it to plot it, and “run this recording”
         analyses only that protocol. “run all files” analyses every protocol,
-        or only the one picked in <em>protocols for “run all files”</em>.
+        or only the one picked in <em>protocols</em>.
         Results carry a <code>protocol</code> column with one row per
         (file, protocol).</li>
-      <li><strong>Custom</strong> runs a single module with your own parameters.</li>
       <li><strong>features…</strong> picks which columns to show and export;
         the choice is remembered in your browser per analysis and sheet.</li>
       <li><strong>Exports</strong>: Excel (every sheet in one workbook), a zip
@@ -140,7 +139,9 @@ docker run -p 8000:8000 \
         <code>{"preset": "full_profile", "params": {"spike": {"dv_cutoff": 10}}}</code> or
         <code>{"module": "spike", "params": {…}}</code>, poll
         <code>GET /api/jobs/&lt;id&gt;</code>, then
-        <code>GET /api/jobs/&lt;id&gt;/export.xlsx</code>.</li>
+        <code>GET /api/jobs/&lt;id&gt;/export.xlsx</code>. This also runs single
+        modules and the desktop spike-finder layout
+        (<code>"preset": "spike_finder_legacy"</code>), which the page does not list.</li>
     </ul>
 
     <h2>architecture</h2>

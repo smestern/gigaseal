@@ -46,8 +46,8 @@ gigaseal web-analysis --profile lab --dev --host 0.0.0.0
 
 ## Databases
 
-Analysed cells can be added to a named database from the *DANDI atlas map*
-panel. Databases are Excel workbooks in `GIGASEAL_DATABASE_DIR` (the `databases`
+Analysed cells can be added to a named database in the *database*
+tab. Databases are Excel workbooks in `GIGASEAL_DATABASE_DIR` (the `databases`
 volume with Docker; `~/gigaseal_databases` by default otherwise).
 
 - Everyone with the token can open, extend and download every database, and

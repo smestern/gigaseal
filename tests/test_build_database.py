@@ -104,7 +104,7 @@ def test_web_viz_from_a_folder(folder, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     run_web_viz(str(data), backend="dynamic")
     assert seen == {"page": 200, "trace": 200}
-    assert '"cell_a"' in (tmp_path / "assets" / "data.js").read_text()
+    assert '"cell_a"' in (tmp_path / "assets" / "data.js").read_text(encoding="utf-8")
 
 
 def test_gui_launchers_point_at_modules():

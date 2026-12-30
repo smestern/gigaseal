@@ -120,7 +120,7 @@ class tsServer:
             gunicorn -w 4 -b 0.0.0.0:8000 gigaseal.webViz.flaskApp:app
         """
         logger.info(f"Starting Flask server on {host}:{port}")
-        logger.warning("⚠️ EXPERIMENTAL: Dynamic mode is under development")
+        logger.warning("EXPERIMENTAL: Dynamic mode is under development")
         logger.warning("For production use, deploy with gunicorn")
         self.app.run(host=host, port=port, debug=debug)
 

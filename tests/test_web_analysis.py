@@ -756,3 +756,50 @@ def test_failed_save_keeps_the_old_database(lab_app, monkeypatch, tmp_path):
     assert [p.name for p in (tmp_path / "databases").iterdir()] == ["lab.xlsx"]
     cells = client.get("/api/databases/lab/atlas-map").get_json()["cells"]
     assert [c["cell"] for c in cells] == ["a"]
+
+
+def test_database_and_atlas_have_their_own_tabs(public_app):
+    page = public_app.test_client().get("/").get_data(as_text=True)
+    head, analysis, database, atlas = page.split("<main ")
+    assert head.index('href="#analysis"') < head.index('href="#database"') < head.index('href="#atlas"')
+    assert 'id="results-table"' in analysis
+    assert all(f'id="{i}"' in database for i in ("db-list", "db-new", "db-upload", "db-add", "db-table"))
+    assert all(f'id="{i}"' in atlas for i in ("atlas-source", "atlas-cells", "atlas-plot"))
+
+
+def _offered(client):
+    return [p for p in client.get("/api/presets").get_json() if not p.get("api_only")]
+
+
+def test_presets_offered_on_the_page(public_app, lab_app):
+    lab = _offered(lab_app.test_client())
+    assert [p["id"] for p in lab] == ["full_profile", "spike_features", "passive", "atlas_long_square"]
+    assert all(p["summary"] for p in lab) and not any(p["recommended"] for p in lab)
+    public = _offered(public_app.test_client())
+    assert [p["id"] for p in public] == ["atlas_long_square", "full_profile", "spike_features", "passive"]
+    assert [p["recommended"] for p in public] == [True, False, False, False]
+
+
+def test_every_setting_on_the_page_is_explained(lab_app):
+    from gigaseal.webViz.analysis_web.param_help import PARAM_HELP
+
+    client = lab_app.test_client()
+    modules = client.get("/api/modules").get_json()
+    for name in {m for p in _offered(client) for m in p["modules"]}:
+        params = {p["name"]: p for p in modules[name]["parameters"]}
+        assert set(PARAM_HELP[name]) == set(params)  # none missing, none left over
+        for p in params.values():
+            assert p["hidden"] or p["help"], p["name"]
+            if "choices" in p:
+                assert p["default"] in [c["value"] for c in p["choices"]]
+
+
+def test_demo_data_has_a_cell_for_the_atlas(public_app):
+    client = public_app.test_client()
+    files = client.post("/api/files/demo").get_json()
+    listed = {f["name"]: f for f in client.get("/api/files").get_json()["files"]}
+    assert listed["A12_SA_A1_C01.nwb"]["source"]["dandiset_id"] == "001776", files
+    job = _run_job(client, {"preset": "atlas_long_square"})
+    cells = client.get(f"/api/jobs/{job['job_id']}/atlas-map").get_json()["cells"]
+    assert {c["file"]: c["map_status"] for c in cells} == {
+        "A12_SA_A1_C01.nwb": "mapped", "demo_data_1.abf": "not placed", "demo_data_2.abf": "not placed"}

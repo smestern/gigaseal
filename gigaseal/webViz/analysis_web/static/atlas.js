@@ -1,5 +1,4 @@
-// The DANDI atlas map panel: the user's cells on the atlas, their nearest atlas cells, and the
-// cell databases. app.js calls initAtlas() once and showJob() when a run has cells to map.
+// The "DANDI atlas" tab: the user's cells on the atlas and their nearest atlas cells. app.js calls initAtlas() once and showJob() when a run has cells to map.
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -12,9 +11,10 @@ const GROUPS = {
   brain_region: "brain region", dandiset: "dandiset",
 };
 const MAX_CHIPS = 12;
-const SESSION_DB = "my cells"; // the one database a public session starts with
+const EMPTY = `<p class="muted">No cells to show yet. In <a href="#analysis">analysis</a>, run “DANDI atlas
+  features (long square)” on your recordings, or choose a <a href="#database">database</a> above.</p>`;
 
-let api, esc, download;
+let api, esc;
 const atlas = {
   ref: null,          // /api/atlas/reference
   job: null,          // the last run with cells to map
@@ -25,11 +25,10 @@ const atlas = {
   group: "coarse_cluster",
   highlight: new Map(), // label -> colour index
   databases: [],
-  shared: false,
 };
 
-export async function initAtlas(tools) {
-  ({ api, esc, download } = tools);
+export function initAtlas(tools) {
+  ({ api, esc } = tools);
   $("#atlas-source").addEventListener("change", (e) => {
     const v = e.target.value;
     openSource(v === "job" ? { kind: "job", id: atlas.job.job_id } : v ? { kind: "db", name: v.slice(3) } : null);
@@ -42,17 +41,10 @@ export async function initAtlas(tools) {
     renderChips();
     renderMap();
   });
-  $("#db-new").addEventListener("click", newDatabase);
-  $("#db-add").addEventListener("click", () => addToDatabase());
-  $("#db-download").addEventListener("click", () =>
-    download(`${dbUrl(atlas.source.name)}/export.xlsx`, `${atlas.source.name}.xlsx`, { credentials: "same-origin" }));
-  $("#db-upload").addEventListener("change", uploadDatabase);
-  $("#atlas-jump").addEventListener("click", () =>
-    $("#atlas-panel").scrollIntoView({ behavior: "smooth", block: "start" }));
-  await refreshDatabases();
+  $("#atlas-jump").addEventListener("click", () => { location.hash = "#atlas"; });
   renderSources();
   renderCells();
-  // The atlas is ~400 kB: fetch it when the panel is first looked at, not on every page load
+  // The atlas is ~400 kB: fetch it when the tab is first opened, not on every page load
   new IntersectionObserver((entries, seen) => {
     if (entries.some((e) => e.isIntersecting)) {
       seen.disconnect();
@@ -73,7 +65,7 @@ const sourceUrl = (s) => (s.kind === "job" ? `/api/jobs/${s.id}` : dbUrl(s.name)
 
 function say(text, cls = "muted") {
   const el = $("#atlas-status");
-  el.className = `atlas-status ${cls}`;
+  el.className = `view-status ${cls}`;
   el.textContent = text;
 }
 
@@ -88,7 +80,7 @@ async function loadReference() {
   }
 }
 
-async function openSource(source) {
+export async function openSource(source) {
   atlas.source = source;
   atlas.selected = null;
   atlas.neighbours = [];
@@ -115,7 +107,7 @@ function summary() {
   const n = atlas.cells.length;
   const off = atlas.cells.filter((c) => c.map_status === "not placed").length;
   const check = atlas.cells.filter((c) => c.map_status === "check").length;
-  if (!n) return "no cells yet: run “DANDI atlas features (long square)” and add the results";
+  if (!n) return "";
   let text = `${n - off} of ${n} recording${n > 1 ? "s" : ""} placed`;
   if (check) text += `, ${check} to check`;
   if (off === n) {
@@ -143,11 +135,11 @@ async function selectCell(row) {
   }
 }
 
-// ---------------------------------------------------------------- databases
-async function refreshDatabases() {
-  const body = await api("/api/databases");
-  atlas.databases = body.databases;
-  atlas.shared = body.shared;
+// ---------------------------------------------------------------- which cells to show
+export function setDatabases(databases, changed) {
+  atlas.databases = databases;
+  if (changed && atlas.source?.kind === "db" && atlas.source.name === changed) openSource({ ...atlas.source });
+  else renderSources();
 }
 
 function renderSources() {
@@ -159,120 +151,15 @@ function renderSources() {
   else if (!s) options.unshift(["", "choose…"]);
   $("#atlas-source").innerHTML = options.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("");
   $("#atlas-source").value = !s ? "" : s.kind === "job" ? "job" : `db:${s.name}`;
-
-  const target = $("#db-target");
-  const kept = target.value;
-  const names = atlas.databases.map((d) => d.name);
-  if (!atlas.shared && !names.length) names.push(SESSION_DB);
-  target.innerHTML = names.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("")
-    || '<option value="">no database yet</option>';
-  target.disabled = !names.length;
-  if (names.includes(kept)) target.value = kept;
-  const canAdd = s?.kind === "job" && atlas.cells.length > 0;
-  $("#db-add-group").hidden = !canAdd;
-  $("#db-add").disabled = !names.length;
-  $("#db-download").hidden = s?.kind !== "db";
-}
-
-async function createDatabase(name) {
-  const body = await api("/api/databases", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
-  });
-  await refreshDatabases();
-  return body.name;
-}
-
-async function newDatabase() {
-  const name = prompt("Name of the new database");
-  if (!name) return;
-  try {
-    const made = await createDatabase(name);
-    renderSources();
-    $("#db-target").value = made;
-    if (!atlas.source) await openSource({ kind: "db", name: made });
-    say(`created database “${made}”`, "ok");
-  } catch (e) {
-    say(e.message, "error");
-  }
-}
-
-async function uploadDatabase(e) {
-  const file = e.target.files[0];
-  e.target.value = "";
-  if (!file) return;
-  const name = file.name.replace(/\.xlsx$/i, "").replace(/[^A-Za-z0-9 _-]+/g, "_").replace(/^[ _-]+/, "").slice(0, 60);
-  const form = new FormData();
-  form.append("file", file);
-  try {
-    say(`opening ${file.name}…`);
-    const body = await api(`${dbUrl(name || "database")}/upload`, { method: "POST", body: form });
-    await refreshDatabases();
-    await openSource({ kind: "db", name: body.name });
-  } catch (err) {
-    say(err.message, "error");
-  }
-}
-
-// Not through api(): the 409 answer lists the recordings that are stored already
-async function addToDatabase(onExisting) {
-  const name = $("#db-target").value;
-  const job = atlas.job;
-  $("#db-conflict").hidden = true;
-  $("#db-add").disabled = true;
-  try {
-    if (!atlas.databases.some((d) => d.name === name)) await createDatabase(name);
-    const r = await fetch(`${dbUrl(name)}/cells`, {
-      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ job_id: job.job_id, on_existing: onExisting }),
-    });
-    const body = await r.json().catch(() => ({}));
-    if (r.status === 409 && body.existing) return askConflict(name, body.existing);
-    if (!r.ok) throw new Error(body.error || r.statusText);
-    const parts = [`added ${body.added}`];
-    if (body.replaced) parts.push(`replaced ${body.replaced}`);
-    if (body.skipped) parts.push(`kept ${body.skipped} as stored`);
-    renderSources();
-    say(`${parts.join(", ")}: “${name}” now has ${body.cells} cell${body.cells === 1 ? "" : "s"}`, "ok");
-  } catch (e) {
-    say(e.message, "error");
-  } finally {
-    $("#db-add").disabled = false;
-  }
-}
-
-function askConflict(name, existing) {
-  const box = $("#db-conflict");
-  say("");
-  const shown = existing.slice(0, 4).join(", ") + (existing.length > 4 ? ` and ${existing.length - 4} more` : "");
-  box.innerHTML = `<span>“${esc(name)}” already has a recording named ${esc(shown)}.</span>
-    <button type="button" data-do="replace">replace stored</button>
-    <button type="button" data-do="skip">keep stored, add the rest</button>
-    <button type="button" data-do="">cancel</button>`;
-  box.hidden = false;
-  box.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
-    box.hidden = true;
-    if (b.dataset.do) addToDatabase(b.dataset.do);
-  }));
-}
-
-async function removeCell(cell) {
-  const { name } = atlas.source;
-  if (!confirm(`Remove ${cell} and its features from “${name}”?`)) return;
-  try {
-    await api(`${dbUrl(name)}/cells/${encodeURIComponent(cell)}`, { method: "DELETE" });
-    await openSource({ kind: "db", name });
-  } catch (e) {
-    say(e.message, "error");
-  }
 }
 
 // ---------------------------------------------------------------- cell list and neighbours
 const pct = (v) => (typeof v === "number" ? `${Math.round(v * 100)}%` : "–");
-const baseName = (f) => String(f).split(/[\\/]/).pop();
+export const baseName = (f) => String(f).split(/[\\/]/).pop();
 
 function renderCells() {
   const box = $("#atlas-cells");
-  box.innerHTML = "";
+  box.innerHTML = atlas.cells.length ? "" : EMPTY;
   for (const c of atlas.cells) {
     const open = c.row === atlas.selected;
     const item = document.createElement("div");
@@ -306,14 +193,6 @@ function cellDetail(c, placed) {
   div.innerHTML = html;
   // not every atlas cell has images
   div.querySelectorAll("img").forEach((img) => img.addEventListener("error", () => img.closest("a").remove()));
-  if (atlas.source.kind === "db") {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "link-btn";
-    b.textContent = "remove from database";
-    b.addEventListener("click", () => removeCell(c.cell));
-    div.appendChild(b);
-  }
   return div;
 }
 
@@ -434,8 +313,8 @@ function userTraces() {
   return out;
 }
 
-function renderMap() {
-  if (!atlas.ref) return;
+export function renderMap() {
+  if (!atlas.ref || $("#atlas-view").hidden) return; // Plotly needs a visible box; app.js calls this when the tab opens
   if (typeof Plotly === "undefined") {
     setTimeout(renderMap, 200);
     return;

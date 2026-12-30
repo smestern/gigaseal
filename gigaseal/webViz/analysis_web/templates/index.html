@@ -24,6 +24,11 @@
       <strong>gigaseal</strong>
       <span class="tag">analysis web · {{ profile }}</span>
     </div>
+    <nav class="view-tabs" aria-label="views">
+      <a href="#analysis" data-view="analysis-view" aria-current="page">analysis</a>
+      <a href="#database" data-view="database-view">database</a>
+      <a href="#atlas" data-view="atlas-view">DANDI atlas</a>
+    </nav>
     <nav>
       <a href="/about">about</a>
       <a href="https://github.com/smestern/gigaseal" target="_blank" rel="noopener">source</a>
@@ -38,7 +43,7 @@
   </div>
   {% endif %}
 
-  <main class="layout">
+  <main id="analysis-view" class="layout">
 
     <section id="file-panel" class="panel">
       <h2>files</h2>
@@ -84,30 +89,27 @@
       <ul id="file-list" class="file-list"></ul>
     </section>
 
-    <section id="analysis-panel" class="panel">
-      <h2>analysis</h2>
-      <label for="preset-select">what to extract</label>
-      <select id="preset-select"></select>
-      <p id="preset-doc" class="muted"></p>
-      <div id="custom-block" hidden>
-        <label for="module-select">module</label>
-        <select id="module-select"></select>
-        <p id="module-doc" class="muted"></p>
+    <section id="analysis-panel" class="panel analysis-panel">
+      <h2 id="analysis-heading">analysis</h2>
+      <div class="analysis-options">
+        <div id="preset-list" class="preset-list" role="radiogroup" aria-labelledby="analysis-heading"></div>
+        <details id="settings" class="settings">
+          <summary>settings: <span id="settings-state">defaults</span></summary>
+          <button id="reset-params" type="button" class="mini" hidden>back to defaults</button>
+          <div id="param-form" class="param-form"></div>
+        </details>
       </div>
-      <div class="params-head">
-        <span>parameters</span>
-        <button id="reset-params" type="button" class="mini" title="restore default values">reset</button>
+      <div class="analysis-run">
+        <div id="protocol-row" class="protocol-row" hidden>
+          <label for="protocol-filter" title="which protocols “run all files” analyses">protocols</label>
+          <select id="protocol-filter"></select>
+        </div>
+        <div class="run-row">
+          <button id="run-batch-btn" type="button" disabled>run all files</button>
+          <button id="run-current-btn" type="button" disabled title="only the recording shown in the trace view">run this recording</button>
+        </div>
+        <div id="job-status" class="job-status"></div>
       </div>
-      <div id="param-form" class="param-form"></div>
-      <div id="protocol-row" class="protocol-row" hidden>
-        <label for="protocol-filter">protocols for “run all files”</label>
-        <select id="protocol-filter"></select>
-      </div>
-      <div class="run-row">
-        <button id="run-current-btn" type="button" disabled title="the recording shown in the trace view">run current recording</button>
-        <button id="run-batch-btn" type="button" disabled>run all files</button>
-      </div>
-      <div id="job-status" class="job-status"></div>
     </section>
 
     <section id="plot-panel" class="panel plot-panel">
@@ -128,7 +130,8 @@
         <button id="export-zip" type="button" disabled title="one CSV per sheet">CSVs (.zip)</button>
         <button id="export-csv" type="button" disabled title="the sheet shown below">CSV (this sheet)</button>
         <button id="export-atlas" type="button" hidden disabled title="long square features for patchOTDA, which can also correct for differences between your recordings and a reference (domain adaptation)">patchOTDA CSV</button>
-        <button id="atlas-jump" type="button" hidden>DANDI atlas map ↓</button>
+        <button id="db-jump" type="button" hidden>add to a database →</button>
+        <button id="atlas-jump" type="button" hidden>see on the DANDI atlas →</button>
         <span id="row-count" class="muted"></span>
       </div>
       <div id="sheet-tabs" class="sheet-tabs" role="tablist"></div>
@@ -153,39 +156,74 @@
 
   </main>
 
-  <section id="atlas-panel" class="panel atlas-panel">
-    <h2>DANDI atlas map</h2>
-    <p class="muted atlas-intro">
-      Your cells among ~16,000 public recordings, placed by ten long square features.
-      Run “DANDI atlas features (long square)” to fill it.
-      <a href="/about#atlas">How to read this map</a>
-    </p>
-    <div class="atlas-controls">
-      <label>show <select id="atlas-source"></select></label>
-      <span id="db-add-group" class="atlas-group" hidden>
-        <label>add these cells to <select id="db-target"></select></label>
+  <main id="database-view" class="split-view" hidden>
+
+    <section class="panel">
+      <h2>databases</h2>
+      <ul id="db-list" class="db-list"></ul>
+      <div class="view-row">
+        <button id="db-new" type="button">new database</button>
+        <label class="file-btn">upload<input type="file" id="db-upload" accept=".xlsx" aria-label="upload a database" /></label>
+      </div>
+      <div id="db-add-group" class="view-row" hidden>
+        <label for="db-target">add the latest run to</label>
+        <select id="db-target"></select>
         <button id="db-add" type="button">add</button>
-      </span>
-      <button id="db-new" type="button">new database</button>
-      <label class="file-btn">upload database<input type="file" id="db-upload" accept=".xlsx" /></label>
-      <button id="db-download" type="button" hidden>download database</button>
-      <span id="atlas-status" class="atlas-status muted" role="status"></span>
-    </div>
-    <div id="db-conflict" class="db-conflict" role="alert" hidden></div>
-    <p class="muted atlas-keep">
-      {% if shared_databases %}Databases are shared with everyone who can open this site.
-      {% else %}Your databases are deleted with your session; download them to keep them.{% endif %}
-      They hold results and file names, not recordings.
-    </p>
-    <div class="atlas-controls">
-      <label>highlight by <select id="atlas-group"></select></label>
-      <div id="atlas-chips" class="atlas-chips" role="group" aria-label="highlight up to three groups"></div>
-    </div>
-    <div class="atlas-body">
-      <div id="atlas-plot" class="atlas-plot"></div>
+      </div>
+      <div id="db-conflict" class="db-conflict" role="alert" hidden></div>
+      <div id="db-status" class="view-status muted" role="status"></div>
+      <p class="muted view-note">
+        {% if shared_databases %}Databases are shared with everyone who can open this site.
+        {% else %}Your databases are deleted with your session; download them to keep them.{% endif %}
+        They hold results and file names, not recordings.
+      </p>
+    </section>
+
+    <section class="panel">
+      <h2>cells</h2>
+      <div class="view-row">
+        <strong id="db-title" class="db-title"></strong>
+        <span id="db-count"></span>
+        <button id="db-atlas" type="button" hidden>see on the DANDI atlas →</button>
+        <button id="db-download" type="button" hidden>download</button>
+      </div>
+      <p id="db-empty" class="muted view-note"></p>
+      <div class="db-scroll">
+        <table id="db-table" class="db-table" hidden>
+          <thead><tr><th>cell</th><th>recording</th><th>atlas cluster</th><th>on the map</th><th>notes</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="muted coming-soon"><strong>Coming soon</strong> More database tools.</p>
+    </section>
+
+  </main>
+
+  <main id="atlas-view" class="split-view" hidden>
+
+    <section class="panel">
+      <h2>your cells</h2>
+      <label for="atlas-source">show</label>
+      <select id="atlas-source"></select>
+      <div id="atlas-status" class="view-status muted" role="status"></div>
       <div id="atlas-cells" class="atlas-cells" aria-label="your cells"></div>
-    </div>
-  </section>
+    </section>
+
+    <section class="panel">
+      <h2>DANDI atlas map</h2>
+      <p class="muted view-note">
+        Your cells among ~16,000 public recordings, placed by ten long square features.
+        <a href="/about#atlas">How to read this map</a>
+      </p>
+      <div class="view-row">
+        <label for="atlas-group">highlight by</label>
+        <select id="atlas-group"></select>
+        <div id="atlas-chips" class="atlas-chips" role="group" aria-label="highlight up to three groups"></div>
+      </div>
+      <div id="atlas-plot" class="atlas-plot"></div>
+    </section>
+
+  </main>
 
   <script type="module" src="{{ url_for('static', filename='app.js') }}"></script>
 </body>
