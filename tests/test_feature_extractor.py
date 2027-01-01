@@ -6,12 +6,18 @@
 # Unfortunately, the datafiles are not included in the repo, please contact me if you would like to run this test
 # The known good df is saved in the test_data folder
 
+import functools
 import os
+import platform
+import re
 import shutil
+from importlib.metadata import version
 import pandas as pd
 import numpy as np
 from joblib import dump, load
-from gigaseal.featureExtractor import batch_feature_extract, save_data_frames, analyze_spike_times, analyze_subthres, save_subthres_data
+from gigaseal import featureExtractor
+from gigaseal.analysis.spike import LegacySpikeAnalysis, SpikeAnalysis
+from gigaseal.featureExtractor import analyze, batch_feature_extract, save_data_frames, analyze_spike_times, analyze_subthres, save_subthres_data
 from gigaseal.patchUtils import load_protocols
 import gigaseal.utils as utils
 #from gigaseal.analysis import SpikeAnalysisModule
@@ -239,6 +245,131 @@ def test_demo_save_subthres_data(tmp_path, abf_path):
     out_files = glob.glob(os.path.join(str(tmp_path), 'subthres_*.xlsx'))
     assert len(out_files) >= 1, "save_subthres_data should create an xlsx file"
     assert os.path.getsize(out_files[0]) > 0, "Output xlsx should be non-empty"
+
+
+## ==== exact-match snapshots, for moving code without changing results ====
+#
+# The tests above allow 1% error and skip the curve-fit columns. These allow no difference at all,
+# in any table, so they show whether moving a function changed its output.
+#
+#   1. Before moving anything:  GIGASEAL_RECORD_EXACT=1 pytest tests/test_feature_extractor.py -k exact
+#   2. After each move:         pytest tests/test_feature_extractor.py -k exact
+#
+# Fit results differ slightly between platforms and scipy versions, so the snapshots are local
+# (gitignored) and the tests skip when there are none. Recording never overwrites a snapshot: to
+# accept an intended change, delete the snapshot folder and record again.
+
+EXACT_DIR = os.path.join(TEST_DATA_DIR, 'exact_snapshots')
+RECORD_EXACT = os.getenv('GIGASEAL_RECORD_EXACT', '').lower() in ('1', 'true', 'yes')
+
+
+def _exact_analyze(path, **params):
+    return analyze(file=path, param_dict={**featureExtractor.DEFAULT_DICT, **params}, return_summary_frames=True)
+
+
+def _exact_subthres(path, **kwargs):
+    return analyze_subthres(file=path, **{**SUBTHRES_OVERRIDES.get(os.path.basename(path), {}), **kwargs})
+
+
+def _exact_module(path, module):
+    analysis = module()
+    # The defaults too: a changed filter cutoff has no effect on the demo files' sample rates
+    parameters = {name: info['value'] for name, info in analysis.get_parameters().items()}
+    result = analysis.run(file=path)
+    return {'parameters': parameters, 'success': result.success, 'errors': result.errors, 'data': result.data,
+            'sweep_results': result.sweep_results}
+
+
+EXACT_CASES = {
+    'analyze': _exact_analyze,
+    'analyze_filtered': functools.partial(_exact_analyze, filter=2),  # low enough to apply to every demo file
+    'analyze_no_stim_find': functools.partial(_exact_analyze, stim_find=False),
+    'spike_times': lambda path: analyze_spike_times(file=path),
+    'process_file': lambda path: featureExtractor.process_file(path, dict(featureExtractor.DEFAULT_DICT), ''),
+    'subthres': _exact_subthres,
+    'subthres_sweeps': functools.partial(_exact_subthres, subt_sweeps=[1, 2]),
+    'legacy_spike_module': functools.partial(_exact_module, module=LegacySpikeAnalysis),
+    'spike_module': functools.partial(_exact_module, module=SpikeAnalysis),
+}
+
+
+def _exact_environment():
+    packages = {name: version(name) for name in ('numpy', 'scipy', 'pandas', 'ipfx')}
+    return {'python': platform.python_version(), 'platform': platform.platform(), **packages}
+
+
+def _exact_text(text):
+    """Remove the parts of a string that change between identical runs."""
+    # Windows reports the drive as m: or M: depending on how pytest was started
+    text = re.sub(re.escape(TEST_DATA_DIR), '<test_data>', text, flags=re.IGNORECASE)
+    # cellData gives array input a random name
+    return re.sub(r'unamed_[0-9a-f-]{36}', 'unamed_<uuid>', text)
+
+
+def _exact_diffs(want, got, where='result'):
+    """List every place two results differ in type, shape, dtype or value. NaN equals NaN."""
+    if type(want) is not type(got):
+        return [f"{where}: type {type(want).__name__} -> {type(got).__name__}"]
+    if isinstance(want, pd.DataFrame):
+        if list(want.columns) != list(got.columns):
+            missing = [c for c in want.columns if c not in got.columns]
+            added = [c for c in got.columns if c not in want.columns]
+            return [f"{where}: columns differ (missing {missing}, added {added}, or reordered)"]
+        diffs = _exact_diffs(want.index.to_numpy(), got.index.to_numpy(), f"{where}.index")
+        for i, col in enumerate(want.columns):  # by position: column names can repeat
+            diffs += _exact_diffs(want.iloc[:, i].to_numpy(), got.iloc[:, i].to_numpy(), f"{where}[{col!r}]")
+        return diffs
+    if isinstance(want, pd.Series):
+        return _exact_diffs(want.to_frame(), got.to_frame(), where)
+    if isinstance(want, np.ndarray):
+        if want.shape != got.shape or want.dtype != got.dtype:
+            return [f"{where}: {want.dtype}{want.shape} -> {got.dtype}{got.shape}"]
+        if want.dtype == object:
+            return _exact_diffs(want.tolist(), got.tolist(), where)
+        same = (want == got) | ((want != want) & (got != got))
+        if np.all(same):
+            return []
+        first = tuple(np.argwhere(~same)[0]) if want.ndim else ()
+        return [f"{where}: {np.sum(~same)} of {want.size} values differ, first {want[first]!r} -> {got[first]!r}"]
+    if isinstance(want, dict):
+        if list(want) != list(got):
+            return [f"{where}: keys differ or are reordered: {sorted(map(str, set(want) ^ set(got)))}"]
+        return [d for k in want for d in _exact_diffs(want[k], got[k], f"{where}[{k!r}]")]
+    if isinstance(want, (list, tuple)):
+        if len(want) != len(got):
+            return [f"{where}: length {len(want)} -> {len(got)}"]
+        return [d for i, (a, b) in enumerate(zip(want, got)) for d in _exact_diffs(a, b, f"{where}[{i}]")]
+    if isinstance(want, str):
+        want, got = _exact_text(want), _exact_text(got)
+    if want is got or want == got or (want != want and got != got):
+        return []
+    return [f"{where}: {want!r} -> {got!r}"]
+
+
+@pytest.mark.skipif(not HAS_DEMO_DATA, reason="Demo ABF files not found in tests/test_data/")
+@pytest.mark.parametrize("abf_path", DEMO_ABFS, ids=DEMO_ABF_IDS)
+@pytest.mark.parametrize("case", EXACT_CASES)
+def test_demo_exact(case, abf_path):
+    """The output is identical to the local snapshot (see the comment above)."""
+    snapshot = os.path.join(EXACT_DIR, f"{case}-{os.path.basename(abf_path)}.joblib")
+    recorded = os.path.exists(snapshot)
+    if not recorded and not RECORD_EXACT:
+        pytest.skip("No local snapshot; set GIGASEAL_RECORD_EXACT=1 to record one")
+    if recorded:
+        saved = load(snapshot)
+        assert saved['environment'] == _exact_environment(), (
+            f"The snapshot was recorded with other package versions, so it can't be compared exactly. "
+            f"Check out the code from before the move, delete {EXACT_DIR} and record again."
+        )
+
+    result = EXACT_CASES[case](abf_path)
+
+    if not recorded:
+        os.makedirs(EXACT_DIR, exist_ok=True)
+        dump({'environment': _exact_environment(), 'result': result}, snapshot)
+        pytest.skip("Recorded a new snapshot; nothing to compare yet")
+    diffs = _exact_diffs(saved['result'], result)
+    assert not diffs, f"{len(diffs)} differences from the snapshot:\n" + "\n".join(diffs[:20])
 
 
 ### === tests for larger feature extractor pipeline, have to be run manually since they require the data files, which are not included in the repo, please contact me if you would like to run these tests === ###

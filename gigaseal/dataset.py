@@ -10,20 +10,19 @@ logger.setLevel(logging.INFO)
 import os
 import uuid
 try:
-
     from ipfx.dataset.ephys_data_set import EphysDataSet
     from ipfx.stimulus import StimulusOntology
     from ipfx.dataset.ephys_nwb_data import EphysNWBData, get_finite_or_none
 except ImportError:
-    print(f"Error importing from ipfx.dataset.ephys_data_set, ipfx.stimulus, ipfx.dataset.ephys_nwb_data")
-    print(f"Likely not an issue, this message is for Sam")
+    logger.warning("Error importing from ipfx.dataset.ephys_data_set, ipfx.stimulus, ipfx.dataset.ephys_nwb_data")
+    logger.warning("Likely not an issue, this message is for Sam")
 
 try:
      from ipfx.dataset.hbg_nwb_data import HBGNWBData #this was the old import for HBG NWB data, 
      #I believe allen has removed it, but its here just in case
 except ImportError:
-    print(f"Error importing from ipfx.dataset.hbg_nwb_data")
-    print(f"Likely not an issue, this message is for Sam")
+    logger.info("HBGNWBData not available")
+    logger.info("Likely not an issue, this message is for Sam")
 
 
 

@@ -15,59 +15,10 @@ from ipfx import feature_extractor as fx
 from . import utils
 import pyabf
 from . import loadFile
-from .analysis.subthreshold import find_hyperpolarization_segment, subthres_allen
-
-##Declare our options at default
-def exp_grow(t, a, b, alpha):
-    return a - b * np.exp(-alpha * t)
-
-def exp_decay_2p(t, a, b1, alphaFast, b2, alphaSlow):
-    return a + b1*np.exp(-alphaFast*t) + b2*np.exp(-alphaSlow*t)
-
-def exp_decay_1p(t, a, b1, alphaFast):
-    return a + b1*np.exp(-alphaFast*t)
-
-def rm_decay_2p(t, Iinj, Rm, alphaFast, Re, alphaSlow, a):
-    v = a + (Iinj * (Rm * (1 - np.exp(-t/alphaFast)) + Re * (1 - np.exp(-t/alphaSlow))))
-    v = v * 1000#in Volts to mV
-    return v
-
-def exp_growth_factor(dataT,dataV,dataI, alpha, end_index=1, plot=False):
-    try:
-        dt = dataT[1] - dataT[0]
-        end_index = int(end_index / dt)
-        diff_I = np.diff(dataI)
-        upwardinfl = np.argmax(diff_I)
-        t1 = dataT[upwardinfl:end_index] - dataT[upwardinfl]
-        curve = curve_fit(exp_grow, t1, dataV[upwardinfl:end_index], maxfev=50000, bounds=([-np.inf, -np.inf, alpha-0.05], [np.inf, np.inf, alpha+0.05]), xtol=None)[0]
-        
-        _, deriv_ar = deriv(t1, exp_grow(t1, *curve))
-        diff = np.abs(deriv_ar - 2)
-        minpoint = np.argmin(diff)
-        if plot==True:
-            
-            plt.figure(2)
-            plt.clf()
-            plt.plot( dataT[upwardinfl:end_index], dataV[upwardinfl:end_index], label='Data')
-            plt.scatter(t1[minpoint], exp_grow(t1, *curve)[minpoint], label='min')
-            plt.plot( dataT[upwardinfl:end_index], exp_grow(t1, *curve), label='1 phase fit')
-            plt.legend()
-            #plt.title(abf_id)
-            plt.pause(0.5)
-            #plt.savefig(root_fold+ '//cm_plots//' + abf_id+'.png')
-            #plt.close() 
-        return np.hstack((curve, (t1[0]-t1[minpoint])))
-    except:
-        return np.array([np.nan, np.nan, np.nan, np.nan, np.nan])
-
-
-def deriv(x,y):
-    dy=np.diff(y,1)
-    dx=np.diff(x,1)
-    yfirst=dy/dx
-    xfirst=0.5*(x[:-1]+x[1:])
-    return xfirst, yfirst
-
+# Moved functions, re-exported so that existing imports from this module keep working
+from .patchUtils import find_downward, find_hyperpolarization_segment
+from .analysis.subthreshold import subthres_allen, exp_grow, exp_decay_1p, exp_decay_2p, rm_decay_2p, deriv
+from .analysis.growth_factor import exp_growth_factor_2p, exp_growth_factor
 
 def rmp_mode(dataV, dataC, round_factor=10, method='mode'):
     """Compute the resting membrane potential from the voltage trace before the stimulus.
@@ -134,10 +85,7 @@ def exp_rm_factor(dataT,dataV,dataI, time_aft, decay_slow, abf_id='abf', plot=Fa
         return curve
     except:
         return np.array([np.nan,np.nan,np.nan,np.nan,np.nan])
-def find_downward(dataI):
-    diff_I = np.diff(dataI)
-    downwardinfl = np.nonzero(np.where(diff_I<0, diff_I, 0))[0][0]
-    return downwardinfl
+
 
 @utils.debug_wrap
 def exp_decay_factor(dataT,dataV,dataI, time_aft, abf_id='abf', plot=False, root_fold='') -> tuple[float, float, tuple[float, float, float, float, float], float, float, float]:

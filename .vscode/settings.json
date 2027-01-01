@@ -1,8 +1,10 @@
 {
     "python.defaultInterpreterPath": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
     "python.terminal.activateEnvironment": true,
+    "python.testing.cwd": "${workspaceFolder}",
     "python.testing.pytestArgs": [
-        "C:\\Users\\SMest\\source\\repos\\gigaseal\\"
+        "--rootdir=${workspaceFolder}",
+        "${workspaceFolder}\\tests"
     ],
     "python.testing.pytestEnabled": true,
     "python.testing.unittestEnabled": false,

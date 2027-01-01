@@ -90,7 +90,7 @@ canonical location:
 
 - `gigaseal/bin/run_QC.py` — local `find_zero` / `compute_rms` / `compute_vm_drift`.
 - `gigaseal/dev/epsp_analysis.py` — local copies + `run_qc` usage.
-- `gigaseal/dev/run_APisolation_ipfx_fv_ic1.py` — local copies.
+- `gigaseal/dev/run_APisolation_ipfx_fv_ic1.py` — local copies (moved to `_legacy/` 2027-01-01, kept as is).
 
 ## Target end-state (illustrative)
 

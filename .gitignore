@@ -14,6 +14,7 @@
 !data/*.abf
 !tests/test_data/*.abf
 !tests/test_data/*.csv
+tests/test_data/exact_snapshots/
 # User-specific files (MonoDevelop/Xamarin Studio)
 *.userprefs
 

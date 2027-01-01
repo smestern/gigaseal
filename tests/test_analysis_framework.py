@@ -666,6 +666,69 @@ class TestLegacyImports:
 # Migrated bin/ analysis modules (scaffolded — analyze() bodies pending)
 # ======================================================================
 
+def _make_growth_sweep(dt=5e-5, onset=0.2, length=1.0, noise=0.05):
+    """A current step charging the membrane in two phases, with taus of 5 and 80 ms."""
+    x = np.arange(0, length, dt)
+    on = x >= onset
+    t = x[on] - onset
+    y = np.full_like(x, -75.0)
+    y[on] = -40 - 15 * np.exp(-t / 0.005) - 20 * np.exp(-t / 0.080)
+    y += np.random.default_rng(0).normal(0, noise, y.size)
+    return x, y, np.where(on, 50.0, 0.0)
+
+
+class TestGrowthFactor:
+    """Both growth fits take ``end_index`` as the spike's sample index and stop ``spike_offset`` s before it.
+
+    Checked against curves with known taus, not the legacy script: small differences from it are accepted.
+    """
+
+    @staticmethod
+    def _fit(phases, x, y, c, **kwargs):
+        from gigaseal.analysis.growth_factor import exp_growth_factor, exp_growth_factor_2p
+        if phases == 1:
+            return np.array(exp_growth_factor(x, y, c, 1 / 0.080, **kwargs), dtype=float)
+        return np.array(exp_growth_factor_2p(x, y, c, **kwargs), dtype=float)
+
+    def test_two_phase_recovers_known_taus(self):
+        x, y, c = _make_growth_sweep()
+        plateau, h_fast, tau_fast, h_slow, tau_slow, _ = self._fit(2, x, y, c, end_index=16000)
+        assert plateau == pytest.approx(-40, abs=0.5)
+        assert (h_fast, h_slow) == (pytest.approx(15, rel=0.05), pytest.approx(20, rel=0.05))
+        assert (tau_fast, tau_slow) == (pytest.approx(0.005, rel=0.05), pytest.approx(0.080, rel=0.05))
+
+    @pytest.mark.parametrize("phases", [1, 2])
+    def test_window_ends_before_the_spike(self, phases):
+        x, y, c = _make_growth_sweep()
+        spike = 12000
+        with_spike = y.copy()
+        with_spike[spike - 20:] += 80  # starts 1 ms (20 samples) before the threshold
+        # ipfx gives threshold_index as a float
+        want = self._fit(phases, x, y, c, end_index=float(spike), spike_offset=0.002)
+        got = self._fit(phases, x, with_spike, c, end_index=float(spike), spike_offset=0.002)
+        assert np.all(np.isfinite(want))
+        np.testing.assert_array_equal(got, want)
+
+    @pytest.mark.parametrize("phases", [1, 2])
+    @pytest.mark.parametrize("first_sample", [0, 3995], ids=["long_baseline", "step_at_the_start"])
+    def test_spike_right_after_the_step_is_nan(self, phases, first_sample):
+        """No data to fit. With a short baseline the window end is negative, which must not wrap around."""
+        x, y, c = (a[first_sample:] for a in _make_growth_sweep())
+        spike = int(np.argmax(np.diff(c))) + 10
+        assert np.all(np.isnan(self._fit(phases, x, y, c, end_index=spike, spike_offset=0.001)))
+
+    @pytest.mark.skipif(not HAS_DEMO_DATA, reason="Demo ABF files not found")
+    def test_module_on_demo_file(self):
+        from gigaseal.analysis.growth_factor import GrowthFactorAnalysis
+        result = GrowthFactorAnalysis().run(file=DEMO_ABF_1)
+        assert result.success, result.errors
+        fast = np.array([v for k, v in result.data.items() if k.startswith("taufast_")], dtype=float)
+        slow = np.array([v for k, v in result.data.items() if k.startswith("tauslow_")], dtype=float)
+        assert len(fast) == len(slow) > 0
+        assert np.all(fast <= slow)  # equal taus are a valid result: no large A-type current
+        assert result.data["taufast"] == pytest.approx(np.nanmean(fast))
+
+
 class TestMigratedModules:
     """Registration/parameter checks for the modules migrated from bin/.
 
@@ -691,9 +754,13 @@ class TestMigratedModules:
         from gigaseal.analysis import get
         assert get("growth_factor") is not None
 
-    def test_growth_factor_hidden(self):
+    def test_growth_factor_visible(self):
         from gigaseal.analysis.growth_factor import GrowthFactorAnalysis
-        assert GrowthFactorAnalysis.hidden is True
+        assert GrowthFactorAnalysis.hidden is False
+
+    def test_growth_factor_parameters(self):
+        from gigaseal.analysis.growth_factor import GrowthFactorAnalysis
+        assert set(GrowthFactorAnalysis().get_parameters()) == {"end", "spike_offset"}
 
     def test_qc_parameters(self):
         from gigaseal.analysis.qc import QcAnalysis
@@ -716,7 +783,7 @@ class TestMigratedModules:
         from gigaseal.analysis.membrane_fit import MembraneAnalysis
         assert MembraneAnalysis.sweep_mode == "per_file"
 
-    @pytest.mark.parametrize("module_name", ["membrane_fit", "growth_factor"])
+    @pytest.mark.parametrize("module_name", ["membrane_fit"])
     def test_analyze_pending(self, module_name):
         """Bodies are stubs until human-authored — assert the TODO state."""
         from gigaseal.analysis import get
